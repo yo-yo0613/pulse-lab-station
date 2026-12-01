@@ -220,7 +220,7 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
         el.style.display = 'inline-block';
         el.style.transformOrigin = 'center center';
         el.style.fontWeight = `${calmWeight}`;
-        el.style.letterSpacing = rawScale <= 0.94 ? '2px' : '0px';
+        el.style.letterSpacing = '0px';
         el.style.marginLeft = '0px';
         el.style.marginRight = '0px';
         el.style.transform = `translate3d(0, ${sY.toFixed(1)}px, 0) scaleX(${sX.toFixed(2)}) scale(${contrastScale.toFixed(2)})`;

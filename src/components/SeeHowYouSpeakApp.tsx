@@ -30,6 +30,7 @@ import {
   Radio,
   ArrowRight,
   ChevronLeft,
+  ChevronRight,
   Eye,
   X,
   CheckCircle2,
@@ -332,7 +333,10 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
   }, []);
 
   const [railIndex, setRailIndex] = useState<number>(1);
-  const [previewMuted, setPreviewMuted] = useState<boolean>(true);
+  const [previewMuted, setPreviewMuted] = useState<boolean>(false);
+  const [hasScrolledRail, setHasScrolledRail] = useState<boolean>(false);
+  const [isLandingCalibrating, setIsLandingCalibrating] = useState<boolean>(false);
+  const [landingCalibSec, setLandingCalibSec] = useState<number>(2);
   const [previewDemoMetrics, setPreviewDemoMetrics] = useState<AudioMetrics>(DEFAULT_DEMO_METRICS);
   const [previewActiveCharIndex, setPreviewActiveCharIndex] = useState<number>(-1);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -385,6 +389,8 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
 
   // 原音回放狀態
   const [isPlayingUserVoice, setIsPlayingUserVoice] = useState<boolean>(false);
+  const [manualReplayLock, setManualReplayLock] = useState<boolean>(false);
+  const [cardVideoTime, setCardVideoTime] = useState<number>(0);
   const replayAudioRef = useRef<HTMLAudioElement | null>(null);
   const [hasDetectedSpeech, setHasDetectedSpeech] = useState<boolean>(true);
   const activeVocalFramesRef = useRef<number>(0);
@@ -916,47 +922,75 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
     syncStudioVideoPlayback,
   ]);
 
-  // 依據影片時間軸觸發接力音軌或恢復原片音軌（0:01-0:06 seg1 -> 0:06-0:09 原音 -> 0:09-0:14 seg2）
+  // 依據影片時間軸觸發玩家錄音或恢復原片音軌（支援 00:00 整段播放：前導播原音 -> 配音段播玩家錄音）
   const syncRelayPlaybackAtTime = useCallback(
     (vid: HTMLVideoElement, t: number) => {
       const relaySegs = selectedScenario.relaySegments;
-      if (!relaySegs || relaySegs.length !== 2) return false;
-      const [seg1, seg2] = relaySegs;
-      const [url1, url2] = relaySegUrlsRef.current;
+      if (relaySegs && relaySegs.length === 2) {
+        const [seg1, seg2] = relaySegs;
+        const [url1, url2] = relaySegUrlsRef.current;
 
-      if (t >= seg1.startSec && t < seg1.endSec) {
+        if (t < seg1.startSec) {
+          vid.muted = false;
+        } else if (t >= seg1.startSec && t < seg1.endSec) {
+          vid.muted = true;
+          if (!relayPlayedFlagsRef.current[0] && url1) {
+            relayPlayedFlagsRef.current[0] = true;
+            if (replayAudioRef.current) replayAudioRef.current.pause();
+            const a = new Audio(url1);
+            replayAudioRef.current = a;
+            a.onplay = () => setIsPlayingUserVoice(true);
+            a.play().catch(() => {});
+          }
+        } else if (t >= seg1.endSec && t < seg2.startSec) {
+          vid.muted = false;
+        } else if (t >= seg2.startSec && t <= seg2.endSec + 0.3) {
+          vid.muted = true;
+          if (!relayPlayedFlagsRef.current[1] && url2) {
+            relayPlayedFlagsRef.current[1] = true;
+            if (replayAudioRef.current) replayAudioRef.current.pause();
+            const a = new Audio(url2);
+            replayAudioRef.current = a;
+            a.onplay = () => setIsPlayingUserVoice(true);
+            a.onended = () => {
+              setIsPlayingUserVoice(false);
+              setManualReplayLock(false);
+            };
+            a.play().catch(() => {});
+          }
+        }
+        return true;
+      }
+
+      // 單段整片模式：00:00~imitateStartSec 播原音，抵達 imitateStartSec 靜音原片並觸發玩家 WAV
+      if (t < imitationWindow.startSec) {
+        vid.muted = false;
+      } else {
         vid.muted = true;
-        if (!relayPlayedFlagsRef.current[0] && url1) {
+        if (!relayPlayedFlagsRef.current[0] && userAudioUrl) {
           relayPlayedFlagsRef.current[0] = true;
           if (replayAudioRef.current) replayAudioRef.current.pause();
-          const a = new Audio(url1);
+          const a = new Audio(userAudioUrl);
           replayAudioRef.current = a;
           a.onplay = () => setIsPlayingUserVoice(true);
-          // 注意：第 1 段結束時保持 isPlayingUserVoice=true，讓影片繼續走到 0:09 觸發第 2 段！
-          a.play().catch(() => {});
-        }
-      } else if (t >= seg1.endSec && t < seg2.startSec) {
-        // 中間對方回話區間 (0:06-0:09)：切換回原片音軌
-        vid.muted = false;
-      } else if (t >= seg2.startSec && t <= seg2.endSec + 0.3) {
-        vid.muted = true;
-        if (!relayPlayedFlagsRef.current[1] && url2) {
-          relayPlayedFlagsRef.current[1] = true;
-          if (replayAudioRef.current) replayAudioRef.current.pause();
-          const a = new Audio(url2);
-          replayAudioRef.current = a;
-          a.onplay = () => setIsPlayingUserVoice(true);
-          a.onended = () => setIsPlayingUserVoice(false);
+          a.onended = () => {
+            setIsPlayingUserVoice(false);
+            setManualReplayLock(false);
+          };
+          a.onerror = () => {
+            setIsPlayingUserVoice(false);
+            setManualReplayLock(false);
+          };
           a.play().catch(() => {});
         }
       }
       return true;
     },
-    [selectedScenario.relaySegments]
+    [selectedScenario.relaySegments, imitationWindow.startSec, userAudioUrl]
   );
 
-  // Step 3「3 看效果」：從配音前 1 秒切入循環回放，免乾等前導劇情
-  const reviewStartSec = Math.max(0, imitationWindow.startSec - 1.0);
+  // Step 3「3 看效果」與結算小卡：從 00:00 整段完整回放（前導播原音＋一般字幕，配音段播玩家聲音＋動態字幕）
+  const reviewStartSec = 0;
 
   const playReviewDubbing = useCallback(() => {
     if (replayAudioRef.current) {
@@ -965,18 +999,14 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
       replayAudioRef.current = null;
     }
     relayPlayedFlagsRef.current = [false, false];
-    syncStudioVideoPlayback(reviewStartSec, true, false);
+    syncStudioVideoPlayback(0, true, false);
     if (selectedScenario.relaySegments) {
       setIsPlayingUserVoice(true);
     } else if (userAudioUrl) {
-      const audio = new Audio(userAudioUrl);
-      replayAudioRef.current = audio;
-      audio.onplay = () => setIsPlayingUserVoice(true);
-      audio.onended = () => setIsPlayingUserVoice(false);
-      audio.onerror = () => setIsPlayingUserVoice(false);
-      audio.play().catch(() => setIsPlayingUserVoice(false));
+      // 單段模式：前導 00:00~imitateStartSec 播原音，抵達配音點才觸發玩家 WAV
+      setIsPlayingUserVoice(true);
     }
-  }, [reviewStartSec, selectedScenario.relaySegments, userAudioUrl, syncStudioVideoPlayback]);
+  }, [selectedScenario.relaySegments, userAudioUrl, syncStudioVideoPlayback]);
 
   // 當進入 Step 3「3 看效果」且 userAudioUrl 就緒時，自動播放一次玩家的配音成片效果
   useEffect(() => {
@@ -1205,10 +1235,10 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
     };
   }, [speakState, bgmMuted]);
 
-  // Page 4 右上角「30 秒後自動回首頁」可視化 SVG 圓形倒數進度環 (試聽原音或開啟匯出視窗時暫停)
+  // Page 4 右上角「30 秒後自動回首頁」可視化 SVG 圓形倒數進度環 (僅在手動重聽或開啟匯出視窗時暫停)
   useEffect(() => {
     if (speakState !== 'SCORE_ANALYSIS' || resultSubStage === 0) return;
-    if (showDetailModal || isMaintainerOpen || isPlayingUserVoice) return;
+    if (showDetailModal || isMaintainerOpen || manualReplayLock) return;
 
     const timer = window.setInterval(() => {
       setResultCountdownSec((prev) => {
@@ -1221,7 +1251,7 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [speakState, resultSubStage, showDetailModal, isMaintainerOpen, isPlayingUserVoice]);
+  }, [speakState, resultSubStage, showDetailModal, isMaintainerOpen, manualReplayLock]);
 
   // 在結算頁有任何滑鼠點擊或滾輪互動時，重置 30 秒倒數環，避免使用者操作中途被切掉
   const resetResultCountdown = useCallback(() => {
@@ -1245,54 +1275,63 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
       replayAudioRef.current.pause();
     }
     relayPlayedFlagsRef.current = [false, false];
+    setManualReplayLock(true);
+    setIsPlayingUserVoice(true);
+    setCardVideoTime(0);
     if (resultCardVideoRef.current) {
-      resultCardVideoRef.current.currentTime = imitationWindow.startSec;
-      resultCardVideoRef.current.play().catch(() => {});
-    }
-    if (isRelay) {
-      setIsPlayingUserVoice(true);
+      resultCardVideoRef.current.currentTime = 0;
+      resultCardVideoRef.current.muted = false;
+      resultCardVideoRef.current.play().catch(() => {
+        if (resultCardVideoRef.current) {
+          resultCardVideoRef.current.muted = true;
+          resultCardVideoRef.current.play().catch(() => {});
+        }
+      });
       return;
     }
     if (!userAudioUrl) return;
     const audio = new Audio(userAudioUrl);
     replayAudioRef.current = audio;
-    audio.onended = () => setIsPlayingUserVoice(false);
+    audio.onended = () => {
+      setIsPlayingUserVoice(false);
+      setManualReplayLock(false);
+    };
     audio.onerror = (err) => {
       console.warn('[See How You Speak] Audio replay failed:', err);
       setIsPlayingUserVoice(false);
+      setManualReplayLock(false);
     };
-    setIsPlayingUserVoice(true);
     audio.play().catch((err) => {
       console.warn('[See How You Speak] Audio play() rejected:', err);
       setIsPlayingUserVoice(false);
+      setManualReplayLock(false);
     });
   }, [
     userAudioUrl,
     isPlayingUserVoice,
-    imitationWindow.startSec,
     resetResultCountdown,
     selectedScenario.relaySegments,
+    selectedScenario.videoPromptUrl,
   ]);
 
-  // 當結算頁展開雙欄 9:16 動態配音小卡 (resultSubStage === 1) 時，自動播放一次玩家的配音與影片
+  // 當結算頁展開雙欄 9:16 動態配音小卡 (resultSubStage === 1) 時，從 00:00 整段預播一次
   useEffect(() => {
     if (speakState !== 'SCORE_ANALYSIS' || resultSubStage !== 1) return;
+    relayPlayedFlagsRef.current = [false, false];
+    setManualReplayLock(false);
+    setCardVideoTime(0);
     if (resultCardVideoRef.current) {
-      resultCardVideoRef.current.currentTime = imitationWindow.startSec;
-      resultCardVideoRef.current.play().catch(() => {});
+      resultCardVideoRef.current.currentTime = 0;
+      resultCardVideoRef.current.muted = false;
+      resultCardVideoRef.current.play().catch(() => {
+        if (resultCardVideoRef.current) {
+          resultCardVideoRef.current.muted = true;
+          resultCardVideoRef.current.play().catch(() => {});
+        }
+      });
     }
-    if (userAudioUrl) {
-      if (replayAudioRef.current) {
-        replayAudioRef.current.pause();
-        replayAudioRef.current.currentTime = 0;
-        replayAudioRef.current = null;
-      }
-      const audio = new Audio(userAudioUrl);
-      replayAudioRef.current = audio;
-      audio.onplay = () => setIsPlayingUserVoice(true);
-      audio.onended = () => setIsPlayingUserVoice(false);
-      audio.onerror = () => setIsPlayingUserVoice(false);
-      audio.play().catch(() => setIsPlayingUserVoice(false));
+    if (selectedScenario.relaySegments || userAudioUrl) {
+      setIsPlayingUserVoice(true);
     }
     return () => {
       if (replayAudioRef.current) {
@@ -1301,7 +1340,7 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
         replayAudioRef.current = null;
       }
     };
-  }, [speakState, resultSubStage, imitationWindow.startSec, userAudioUrl]);
+  }, [speakState, resultSubStage, userAudioUrl, selectedScenario.relaySegments]);
 
   // 7. Cytus II 滾輪驅動控制器 (Slide 1 -> Slide 2, Slide 2 Coverflow 水平移動, Slide 4 -> 展開小卡)
   const handleGlobalWheel = useCallback(
@@ -1734,38 +1773,25 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                   對麥克風說聲「哈囉」，上面的標題會跟著你的聲音變大、跳動、拉長
                 </span>
               </button>
-
-              {/* 首頁顯眼個人校準大按鈕 (走評回饋 F6) */}
-              <button
-                onClick={async () => {
-                  await unlockAudio().catch(() => {});
-                  calibratePersonalBaseline();
-                }}
-                disabled={isCalibratingBaseline}
-                className={`mt-3 pointer-events-auto px-5 py-2 rounded-full border shadow-sm flex items-center gap-2 text-xs font-mats-tc font-bold cursor-pointer transition-all ${
-                  isCalibratingBaseline
-                    ? 'bg-black text-white border-black animate-pulse'
-                    : baselineProfile.isCalibrated
-                    ? 'bg-emerald-50 border-emerald-500/40 text-emerald-800 hover:bg-emerald-100'
-                    : 'bg-white/95 border-black/25 text-black hover:bg-black hover:text-white'
-                }`}
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>
-                  {isCalibratingBaseline
-                    ? '正在採樣你的自然說話聲 (2 秒)...'
-                    : baselineProfile.isCalibrated
-                    ? `個人嗓音已校準 (${baselineProfile.f0Base}Hz) · 點擊重新校準`
-                    : '🎯 點此 2 秒校準個人嗓音基準 (推薦先校準)'}
-                </span>
-              </button>
             </div>
 
-            {/* 底部發光白暈圓膠囊 START. 按鈕 */}
+            {/* 底部發光白暈圓膠囊 START. 按鈕：點擊後進入 2 秒黑屏個人校準再進選片 */}
             <motion.button
               onClick={async () => {
+                if (bgmAudioRef.current) {
+                  bgmAudioRef.current.pause();
+                  bgmAudioRef.current.currentTime = 0;
+                }
                 await unlockAudio().catch(() => {});
-                setSpeakState('PROMPT_VIDEO');
+                setPreviewMuted(false);
+                calibratePersonalBaseline();
+                setLandingCalibSec(2);
+                setIsLandingCalibrating(true);
+                window.setTimeout(() => setLandingCalibSec(1), 1000);
+                window.setTimeout(() => {
+                  setIsLandingCalibrating(false);
+                  setSpeakState('PROMPT_VIDEO');
+                }, 2100);
               }}
               whileHover={{ scale: 1.06 }}
               whileTap={{ scale: 0.96 }}
@@ -1775,6 +1801,42 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                 START.
               </span>
             </motion.button>
+
+            {/* 按下 START. 後的黑屏 2 秒個人校準遮罩 (決策 1B：指定唸破冰台詞，2s 後安全放行不卡死) */}
+            <AnimatePresence>
+              {isLandingCalibrating && (
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.25 }}
+                  className="fixed inset-0 z-50 bg-black/95 text-white flex flex-col items-center justify-center px-6 text-center"
+                >
+                  <div className="w-20 h-20 rounded-full border-2 border-white/30 flex items-center justify-center mb-6 relative">
+                    <span className="absolute inset-0 rounded-full border-2 border-white animate-ping opacity-40" />
+                    <Mic className="w-8 h-8 text-white" />
+                  </div>
+                  <span className="font-mats-tc text-xs tracking-[0.25em] text-white/55 uppercase mb-2">
+                    個人嗓音快速校準 · {landingCalibSec}s
+                  </span>
+                  <h2 className="font-mats-tc text-2xl sm:text-4xl font-black tracking-wide">
+                    請對麥克風唸：「我看起來怎麼樣？」
+                  </h2>
+                  <p className="mt-3 font-mats-tc text-xs sm:text-sm text-white/60">
+                    用你平常說話的音量與音高即可，系統將自動為你對齊動態字幕基準
+                  </p>
+                  <button
+                    onClick={() => {
+                      setIsLandingCalibrating(false);
+                      setSpeakState('PROMPT_VIDEO');
+                    }}
+                    className="mt-8 px-4 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white/70 font-mats-tc text-xs cursor-pointer transition-all"
+                  >
+                    略過直接選片 →
+                  </button>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             <span className="fixed bottom-2.5 left-1/2 -translate-x-1/2 font-iosevka text-[10px] tracking-[0.22em] text-black/45 pointer-events-none">
               SPEAK TO TEST MIC · CLICK START OR SCROLL TO ENTER
@@ -1820,8 +1882,44 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
               <span className="w-16" aria-hidden="true" />
             </div>
 
-            {/* 中央 3D 層疊 Coverflow 視窗 (側邊非焦點卡改為「影片壓暗縮圖」) */}
+            {/* 中央 3D 層疊 Coverflow 視窗 (兩側加上顯眼 < > 切換大箭頭 + 滾輪提示) */}
             <div className="relative z-20 w-full max-w-6xl flex-1 flex items-center justify-center my-2 perspective-[1200px]">
+              <button
+                onClick={() => {
+                  setHasScrolledRail(true);
+                  if (previewVideoRef.current) previewVideoRef.current.pause();
+                  moveRailTo(railIndex - 1);
+                }}
+                disabled={railIndex === 0}
+                aria-label="上一張影片"
+                className="hidden sm:flex absolute left-1 md:left-3 z-40 w-12 h-12 rounded-full bg-white/90 hover:bg-black hover:text-white border border-black/20 shadow-lg items-center justify-center disabled:opacity-20 cursor-pointer transition-all"
+              >
+                <ChevronLeft className="w-6 h-6" />
+              </button>
+
+              <button
+                onClick={() => {
+                  setHasScrolledRail(true);
+                  if (previewVideoRef.current) previewVideoRef.current.pause();
+                  moveRailTo(railIndex + 1);
+                }}
+                disabled={railIndex === coverflowRail.length - 1}
+                aria-label="下一張影片"
+                className="hidden sm:flex absolute right-1 md:right-3 z-40 w-12 h-12 rounded-full bg-white/90 hover:bg-black hover:text-white border border-black/20 shadow-lg items-center justify-center disabled:opacity-20 cursor-pointer transition-all"
+              >
+                <ChevronRight className="w-6 h-6" />
+              </button>
+
+              {!hasScrolledRail && (
+                <motion.div
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: [0.7, 1, 0.7], y: [0, -3, 0] }}
+                  transition={{ duration: 2.2, repeat: Infinity }}
+                  className="pointer-events-none absolute -bottom-1 z-40 px-4 py-1 rounded-full bg-black/80 text-white font-mats-tc text-[11px] shadow-md"
+                >
+                  🖱️ 滾動滑鼠滾輪 ／ 點擊左右箭頭切換影片
+                </motion.div>
+              )}
               {coverflowRail.map((item, idx) => {
                 const offset = idx - railIndex;
                 if (Math.abs(offset) > 3) return null;
@@ -2394,20 +2492,39 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                   )}
                 </AnimatePresence>
 
-                {/* 前導倒數最後 2.25 秒浮現 3-2-1 提示（不遮擋影片，準備開閘收音） */}
-                {studioStep === 'RECORD' &&
+                {/* KTV 進唱前倒數 4 顆逐顆熄滅圓點 (● ● ● ●) + 「吸氣、開始」提示（不遮擋影片人物） */}
+                {((studioStep === 'RECORD' &&
                   isPreRoll &&
-                  imitationWindow.startSec - preRollVideoTime <= 2.25 &&
-                  imitationWindow.startSec - preRollVideoTime > 0 && (
-                    <div className="absolute inset-0 z-30 pointer-events-none flex flex-col items-center justify-center bg-black/35">
-                      <span className="font-iosevka text-7xl sm:text-8xl font-bold text-[#F5A623] drop-shadow-lg">
-                        {countdownNum}
-                      </span>
-                      <span className="mt-1 font-mats-tc text-xs sm:text-sm text-white font-bold">
-                        準備開口配音！
+                  imitationWindow.startSec - preRollVideoTime <= 3.5 &&
+                  imitationWindow.startSec - preRollVideoTime > 0) ||
+                  studioStep === 'COUNTDOWN') && (() => {
+                  const remain =
+                    studioStep === 'COUNTDOWN'
+                      ? countdownNum
+                      : Math.min(4, Math.max(1, Math.ceil(imitationWindow.startSec - preRollVideoTime)));
+                  return (
+                    <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex flex-col items-center gap-1.5 px-4 py-2 rounded-full bg-black/75 border border-white/20 backdrop-blur-md">
+                      <div className="flex items-center gap-2.5">
+                        {[4, 3, 2, 1].map((dot) => {
+                          const isLit = remain >= dot;
+                          return (
+                            <span
+                              key={dot}
+                              className={`w-3.5 h-3.5 rounded-full transition-all duration-150 ${
+                                isLit
+                                  ? 'bg-[#22d3ee] shadow-[0_0_10px_rgba(34,211,238,0.9)] scale-110'
+                                  : 'bg-white/20 scale-90'
+                              }`}
+                            />
+                          );
+                        })}
+                      </div>
+                      <span className="font-mats-tc text-xs font-bold text-white tracking-wider">
+                        {remain <= 1 ? '吸氣、準備開始！' : `準備配音 (${remain})`}
                       </span>
                     </div>
-                  )}
+                  );
+                })()}
 
                 {/* 影片底部字幕舞台：
                     - Step 1 (WATCH) 或前導階段 (isPreRoll): 依角色說話時間軸顯示對白，不提早掛出目標台詞
@@ -2757,17 +2874,17 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                   initial={{ opacity: 0, y: 16 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.45 }}
-                  className="w-full max-w-5xl flex-1 grid grid-cols-1 md:grid-cols-12 gap-6 items-center my-auto py-2"
+                  className="w-full max-w-5xl flex-1 grid grid-cols-1 md:grid-cols-12 gap-5 items-center my-auto pb-4 pt-1"
                 >
-                  {/* 左欄主角：9:16 直式動態配音小卡 (影片 + 你的聲音 + 動態字幕循環播放) */}
+                  {/* 左欄主角：9:16 直式動態配音小卡 (統一黑體風格＋固定字距＋00:00 整段回放) */}
                   <div className="md:col-span-5 flex flex-col items-center justify-center">
-                    <div className="w-full max-w-[275px] sm:max-w-[300px] aspect-[9/16] max-h-[68vh] rounded-[26px] bg-neutral-950 text-white border border-black/25 shadow-[0_24px_65px_rgba(0,0,0,0.28)] p-4 flex flex-col justify-between overflow-hidden">
+                    <div className="w-full max-w-[275px] sm:max-w-[300px] aspect-[9/16] max-h-[66vh] rounded-[26px] bg-neutral-950 text-white border border-black/25 shadow-[0_24px_65px_rgba(0,0,0,0.28)] p-4 flex flex-col justify-between overflow-hidden font-mats-tc">
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <span className="font-iosevka text-[10px] tracking-[0.22em] text-white/60 block">
+                          <span className="font-mats-tc font-bold text-[10px] tracking-[0.18em] text-white/65 block">
                             SEE HOW YOU SPEAK
                           </span>
-                          <span className="font-iosevka text-[9px] text-white/40 block mt-0.5">
+                          <span className="font-mats-tc text-[10px] text-white/45 block mt-0.5">
                             {scoreResult.timestamp}
                           </span>
                         </div>
@@ -2783,16 +2900,16 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                           ) : (
                             <>
                               <Volume2 className="w-3 h-3" />
-                              <span>重聽原音</span>
+                              <span>重聽整段</span>
                             </>
                           )}
                         </button>
                       </div>
 
-                      {/* 9:16 小卡內部影片與玩家動態字幕舞台 (object-contain 確保 4:3/16:9 橫式人臉不被裁切) */}
+                      {/* 9:16 小卡內部影片與玩家動態字幕舞台 (00:00 整段播：前導播原音＋一般字幕，配音段播玩家聲音＋動態字幕) */}
                       <div
                         onClick={toggleReplayUserVoice}
-                        className="relative w-full flex-1 my-2.5 rounded-2xl overflow-hidden bg-black border border-white/10 flex flex-col justify-between cursor-pointer group"
+                        className="relative w-full flex-1 my-2 rounded-2xl overflow-hidden bg-black border border-white/10 flex flex-col justify-between cursor-pointer group"
                       >
                         {selectedScenario.videoPromptUrl && (
                           <video
@@ -2806,12 +2923,13 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                             playsInline
                             onTimeUpdate={(e) => {
                               const t = e.currentTarget.currentTime;
+                              setCardVideoTime(t);
                               if (isPlayingUserVoice) {
                                 syncRelayPlaybackAtTime(e.currentTarget, t);
                               }
                               if (t >= imitationWindow.endSec) {
                                 relayPlayedFlagsRef.current = [false, false];
-                                e.currentTarget.currentTime = reviewStartSec;
+                                e.currentTarget.currentTime = 0;
                               }
                             }}
                             className="absolute inset-0 w-full h-full object-contain opacity-85 group-hover:opacity-100 transition-opacity"
@@ -2819,25 +2937,34 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                         )}
                         <div className="relative z-10 p-2.5 flex items-center justify-between">
                           <span className="px-2 py-0.5 rounded-full bg-black/70 text-white/85 font-mats-tc text-[10px]">
-                            影片＋你的聲音
+                            {cardVideoTime < imitationWindow.startSec ? '前導原片' : '影片＋你的聲音'}
                           </span>
                         </div>
 
                         <div className="relative z-10 mt-auto pt-8 pb-3 px-2 bg-gradient-to-t from-black/95 via-black/70 to-transparent flex items-center justify-center">
-                          <KineticTypography
-                            text={selectedScenario.line}
-                            audioMetrics={audioMetrics}
-                            noiseFloor={noiseFloor}
-                            variant="card"
-                            aestheticMode="monochrome"
-                            darkSurface={true}
-                            ktvMode={true}
-                            charSnapshots={charSnapshots}
-                          />
+                          {cardVideoTime < imitationWindow.startSec &&
+                          selectedScenario.scriptCues?.some((c) => !c.isTarget) ? (
+                            <p className="font-mats-tc font-bold text-sm text-white/90 text-center leading-relaxed px-2">
+                              {selectedScenario.scriptCues.find(
+                                (c) => cardVideoTime >= c.startSec && cardVideoTime < c.endSec
+                              )?.text || ''}
+                            </p>
+                          ) : (
+                            <KineticTypography
+                              text={selectedScenario.line}
+                              audioMetrics={audioMetrics}
+                              noiseFloor={noiseFloor}
+                              variant="card"
+                              aestheticMode="monochrome"
+                              darkSurface={true}
+                              ktvMode={true}
+                              charSnapshots={charSnapshots}
+                            />
+                          )}
                         </div>
                       </div>
 
-                      {/* 9:16 小卡底部封號與分數 */}
+                      {/* 9:16 小卡底部封號與分數 (統一字體風格) */}
                       <div className="flex items-end justify-between pt-1">
                         <div>
                           <span className="font-mats-tc text-[10px] text-white/55 block">
@@ -2847,15 +2974,15 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                             {scoreResult.personaTitle || '情緒張力型'}
                           </span>
                         </div>
-                        <span className="font-iosevka font-bold text-2xl text-[#F5A623] leading-none">
+                        <span className="font-mats-tc font-black text-2xl text-[#F5A623] leading-none">
                           {scoreResult.overallScore}%
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* 右欄輔助資訊：相似度 % + 評語 + 4 維度分數條 (音量/音高/延音/語速) + QR Code + 按鈕 */}
-                  <div className="md:col-span-7 flex flex-col justify-between space-y-4 bg-white/80 backdrop-blur-md p-6 sm:p-8 rounded-[28px] border border-black/15 shadow-[0_16px_45px_rgba(0,0,0,0.08)]">
+                  {/* 右欄輔助資訊：收斂垂直間距讓下方按鈕往上移、不貼底邊 */}
+                  <div className="md:col-span-7 flex flex-col justify-between space-y-3 bg-white/80 backdrop-blur-md p-5 sm:p-6 rounded-[28px] border border-black/15 shadow-[0_16px_45px_rgba(0,0,0,0.08)]">
                     <div>
                       <span className="font-mats-tc text-xs text-black/55 font-medium">
                         和原聲的相似度
