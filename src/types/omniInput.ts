@@ -13,6 +13,7 @@ export type OmniInputSource =
   | 'keyboard'
   | 'voice_vad'
   | 'remote_web'
+  | 'webcam_gesture'
   | 'watchdog';
 
 export interface OmniActionMessage {

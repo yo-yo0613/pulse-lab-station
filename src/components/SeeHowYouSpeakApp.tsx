@@ -12,8 +12,12 @@ import type {
 import type { OmniActionType, OmniInputSource } from '../types/omniInput';
 import { PROMPT_SCENARIOS, SCENARIO_TAGS, type ScenarioTagMeta } from '../config/speakScenarios';
 import { useAudioAnalyzer } from '../hooks/useAudioAnalyzer';
+import { useVoiceTuner } from '../hooks/useVoiceTuner';
+import { useWebcamGesture, type WebcamGestureCommand } from '../hooks/useWebcamGesture';
 import { useOmniInput } from '../hooks/useOmniInput';
 import { KineticTypography } from './KineticTypography';
+import { VoiceTunerPanel } from './VoiceTunerPanel';
+import { WebcamGestureHud } from './WebcamGestureHud';
 import { VoiceVisualizer3D } from './VoiceVisualizer3D';
 import { resolveScenarioCharIndex } from './PromptVideoView';
 import { SpeakExportModal, buildSpeakShareUrl } from './SpeakExportModal';
@@ -402,6 +406,7 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
   // 兩段接力配音獨立音軌 (例如《勞薯》0:01-0:06 + 0:09-0:14)
   const relaySegUrlsRef = useRef<[string | null, string | null]>([null, null]);
   const relayPlayedFlagsRef = useRef<[boolean, boolean]>([false, false]);
+  const lastLoopResetAtRef = useRef<number>(0);
   const relayPhaseRef = useRef<'seg1' | 'wait' | 'seg2'>('seg1');
   const [relayPhase, setRelayPhase] = useState<'seg1' | 'wait' | 'seg2'>('seg1');
 
@@ -419,6 +424,7 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
   const [isMaintainerOpen, setIsMaintainerOpen] = useState(false);
   const [enableVoiceVad, setEnableVoiceVad] = useState(false);
   const [isVideoPlayingUnmuted, setIsVideoPlayingUnmuted] = useState(false);
+  const [webcamGestureEnabled, setWebcamGestureEnabled] = useState(false);
 
   const {
     audioMetrics,
@@ -438,6 +444,21 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
     getElapsedHardwareTime,
     clearRecordedAudio,
   } = useAudioAnalyzer();
+
+  const {
+    voiceTune,
+    setVoiceTune,
+    resetVoiceTune,
+    applyPreset: applyVoicePreset,
+    playTunedUrl,
+    stopTunedAudio,
+    midiStatus,
+    midiDeviceName,
+    lastMidiCc,
+    ccMap,
+    learningParam,
+    setLearningParam,
+  } = useVoiceTuner();
 
   const audioMetricsRef = useRef<AudioMetrics>(audioMetrics);
   useEffect(() => {
@@ -481,13 +502,14 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
 
   // 停止當前任何正在播放的個人錄音 Audio 實例
   const stopUserVoiceAudio = useCallback(() => {
+    stopTunedAudio();
     if (replayAudioRef.current) {
       replayAudioRef.current.pause();
       replayAudioRef.current.currentTime = 0;
       replayAudioRef.current = null;
     }
     setIsPlayingUserVoice(false);
-  }, []);
+  }, [stopTunedAudio]);
 
   // 選取 Coverflow 軌道項目並同步情境
   const activeRailItem = coverflowRail[railIndex] || coverflowRail[0];
@@ -937,10 +959,9 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
           if (!relayPlayedFlagsRef.current[0] && url1) {
             relayPlayedFlagsRef.current[0] = true;
             if (replayAudioRef.current) replayAudioRef.current.pause();
-            const a = new Audio(url1);
-            replayAudioRef.current = a;
-            a.onplay = () => setIsPlayingUserVoice(true);
-            a.play().catch(() => {});
+            playTunedUrl(url1, {
+              onPlay: () => setIsPlayingUserVoice(true),
+            });
           }
         } else if (t >= seg1.endSec && t < seg2.startSec) {
           vid.muted = false;
@@ -949,14 +970,13 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
           if (!relayPlayedFlagsRef.current[1] && url2) {
             relayPlayedFlagsRef.current[1] = true;
             if (replayAudioRef.current) replayAudioRef.current.pause();
-            const a = new Audio(url2);
-            replayAudioRef.current = a;
-            a.onplay = () => setIsPlayingUserVoice(true);
-            a.onended = () => {
-              setIsPlayingUserVoice(false);
-              setManualReplayLock(false);
-            };
-            a.play().catch(() => {});
+            playTunedUrl(url2, {
+              onPlay: () => setIsPlayingUserVoice(true),
+              onEnded: () => {
+                setIsPlayingUserVoice(false);
+                setManualReplayLock(false);
+              },
+            });
           }
         }
         return true;
@@ -967,26 +987,25 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
         vid.muted = false;
       } else {
         vid.muted = true;
-        if (!relayPlayedFlagsRef.current[0] && userAudioUrl) {
+        if (!relayPlayedFlagsRef.current[0] && userAudioUrl && hasDetectedSpeech) {
           relayPlayedFlagsRef.current[0] = true;
           if (replayAudioRef.current) replayAudioRef.current.pause();
-          const a = new Audio(userAudioUrl);
-          replayAudioRef.current = a;
-          a.onplay = () => setIsPlayingUserVoice(true);
-          a.onended = () => {
-            setIsPlayingUserVoice(false);
-            setManualReplayLock(false);
-          };
-          a.onerror = () => {
-            setIsPlayingUserVoice(false);
-            setManualReplayLock(false);
-          };
-          a.play().catch(() => {});
+          playTunedUrl(userAudioUrl, {
+            onPlay: () => setIsPlayingUserVoice(true),
+            onEnded: () => {
+              setIsPlayingUserVoice(false);
+              setManualReplayLock(false);
+            },
+            onError: () => {
+              setIsPlayingUserVoice(false);
+              setManualReplayLock(false);
+            },
+          });
         }
       }
       return true;
     },
-    [selectedScenario.relaySegments, imitationWindow.startSec, userAudioUrl]
+    [selectedScenario.relaySegments, imitationWindow.startSec, userAudioUrl, hasDetectedSpeech, playTunedUrl]
   );
 
   // Step 3「3 看效果」與結算小卡：從 00:00 整段完整回放（前導播原音＋一般字幕，配音段播玩家聲音＋動態字幕）
@@ -1265,12 +1284,16 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
     resetResultCountdown();
     const isRelay = Boolean(selectedScenario.relaySegments?.length === 2);
     if (!isRelay && !userAudioUrl) return;
-    if (isPlayingUserVoice && replayAudioRef.current) {
-      replayAudioRef.current.pause();
-      replayAudioRef.current.currentTime = 0;
+    if (isPlayingUserVoice) {
+      stopTunedAudio();
+      if (replayAudioRef.current) {
+        replayAudioRef.current.pause();
+        replayAudioRef.current.currentTime = 0;
+      }
       setIsPlayingUserVoice(false);
       return;
     }
+    stopTunedAudio();
     if (replayAudioRef.current) {
       replayAudioRef.current.pause();
     }
@@ -1290,28 +1313,24 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
       return;
     }
     if (!userAudioUrl) return;
-    const audio = new Audio(userAudioUrl);
-    replayAudioRef.current = audio;
-    audio.onended = () => {
-      setIsPlayingUserVoice(false);
-      setManualReplayLock(false);
-    };
-    audio.onerror = (err) => {
-      console.warn('[See How You Speak] Audio replay failed:', err);
-      setIsPlayingUserVoice(false);
-      setManualReplayLock(false);
-    };
-    audio.play().catch((err) => {
-      console.warn('[See How You Speak] Audio play() rejected:', err);
-      setIsPlayingUserVoice(false);
-      setManualReplayLock(false);
+    playTunedUrl(userAudioUrl, {
+      onPlay: () => setIsPlayingUserVoice(true),
+      onEnded: () => {
+        setIsPlayingUserVoice(false);
+        setManualReplayLock(false);
+      },
+      onError: () => {
+        setIsPlayingUserVoice(false);
+        setManualReplayLock(false);
+      },
     });
   }, [
     userAudioUrl,
     isPlayingUserVoice,
     resetResultCountdown,
     selectedScenario.relaySegments,
-    selectedScenario.videoPromptUrl,
+    stopTunedAudio,
+    playTunedUrl,
   ]);
 
   // 當結算頁展開雙欄 9:16 動態配音小卡 (resultSubStage === 1) 時，從 00:00 整段預播一次
@@ -1486,6 +1505,38 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
     onAction: handleOmniAction,
     enableVoiceVad,
     watchdogPaused: true, // 由 Page 4 可視化 28 秒 SVG 倒數進度環完全取代隱藏看門狗
+  });
+
+  // 8b. Webcam 手勢免遙控器控制（揮手切卡 + 舉手過頭確認）
+  const handleWebcamGestureCommand = useCallback(
+    (cmd: WebcamGestureCommand) => {
+      resetResultCountdown();
+      if (cmd === 'PREV_CARD') {
+        handleOmniAction('PREV_STEP', 'webcam_gesture');
+        return;
+      }
+      if (cmd === 'NEXT_CARD') {
+        if (speakState === 'PROMPT_VIDEO') {
+          moveRailTo(railIndex + 1);
+        } else {
+          handleOmniAction('NEXT_STEP', 'webcam_gesture');
+        }
+        return;
+      }
+      if (cmd === 'CONFIRM') {
+        handleOmniAction('NEXT_STEP', 'webcam_gesture');
+      }
+    },
+    [handleOmniAction, moveRailTo, railIndex, resetResultCountdown, speakState]
+  );
+
+  const webcamGesturePaused =
+    speakState === 'RECORDING' && (studioStep === 'COUNTDOWN' || studioStep === 'RECORD');
+
+  const webcamGesture = useWebcamGesture({
+    enabled: webcamGestureEnabled,
+    paused: webcamGesturePaused,
+    onCommand: handleWebcamGestureCommand,
   });
 
   // 結算海報 QR Code URL (與 SpeakExportModal 共用統一規範，離線攜帶聲學 DNA 切片)
@@ -1854,7 +1905,7 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -18 }}
             transition={{ duration: 0.45 }}
-            className="relative z-10 w-full h-full flex flex-col items-center justify-between pt-14 pb-6 px-4 sm:px-8"
+            className="relative z-10 w-full h-full flex flex-col items-center justify-between pt-14 pb-6 px-3 sm:px-8 overflow-y-auto md:overflow-hidden"
           >
             {/* 背景微透明預覽氛圍層 (改用輕量靜態縮圖，避免重複開啟 1080p video 搶頻寬) */}
             {activeRailItem?.kind === 'scenario' && activeRailItem.scenario.posterUrl && (
@@ -2231,7 +2282,7 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.35 }}
-            className="relative z-10 w-full h-full flex flex-col items-center justify-between py-4 sm:py-6 px-4 sm:px-10"
+            className="relative z-10 w-full h-full flex flex-col items-center justify-between py-3 sm:py-5 px-3 sm:px-10 overflow-y-auto lg:overflow-hidden"
           >
             {/* 頂部導覽列：左上固定【< 返回選片】、中央片名與類別、右上三階段步驟指示器 */}
             <div className="w-full max-w-5xl flex items-center justify-between gap-2">
@@ -2371,12 +2422,18 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                       setStudioVideoTime(t);
                       // 在 Step 3「看效果」時，限制影片在模仿段區間內循環，並依時間軸觸發接力音軌
                       if (studioStep === 'REVIEW') {
-                        syncRelayPlaybackAtTime(e.currentTarget, t);
+                        const nowMs = performance.now();
                         if (t >= imitationWindow.endSec) {
-                          relayPlayedFlagsRef.current = [false, false];
-                          e.currentTarget.currentTime = reviewStartSec;
-                          e.currentTarget.play().catch(() => {});
+                          if (nowMs - lastLoopResetAtRef.current > 350) {
+                            lastLoopResetAtRef.current = nowMs;
+                            stopUserVoiceAudio();
+                            relayPlayedFlagsRef.current = [false, false];
+                            e.currentTarget.currentTime = reviewStartSec;
+                            e.currentTarget.play().catch(() => {});
+                          }
+                          return;
                         }
+                        syncRelayPlaybackAtTime(e.currentTarget, t);
                       }
                     }}
                     onEnded={(e) => {
@@ -2384,6 +2441,9 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                         e.currentTarget.currentTime = 0;
                         e.currentTarget.play().catch(() => {});
                       } else if (studioStep === 'REVIEW') {
+                        stopUserVoiceAudio();
+                        relayPlayedFlagsRef.current = [false, false];
+                        lastLoopResetAtRef.current = performance.now();
                         e.currentTarget.currentTime = reviewStartSec;
                         e.currentTarget.play().catch(() => {});
                       }
@@ -2588,6 +2648,7 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                         ktvMode={true}
                         charSnapshots={charSnapshots}
                         activeCharIndex={activeKtvCharIdx}
+                        voiceTune={studioStep === 'REVIEW' ? voiceTune : undefined}
                       />
                     </div>
                   )}
@@ -2756,6 +2817,24 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                     </span>
                   </div>
 
+                  {/* 調音變聲 × 字體連動面板（支援畫面滑桿 ＋ Web MIDI 旋鈕雙支援） */}
+                  <div className="w-full max-w-3xl">
+                    <VoiceTunerPanel
+                      voiceTune={voiceTune}
+                      onChange={setVoiceTune}
+                      onReset={resetVoiceTune}
+                      onApplyPreset={applyVoicePreset}
+                      midiStatus={midiStatus}
+                      midiDeviceName={midiDeviceName}
+                      lastMidiCc={lastMidiCc}
+                      ccMap={ccMap}
+                      learningParam={learningParam}
+                      onToggleLearn={(param) =>
+                        setLearningParam((prev) => (prev === param ? null : param))
+                      }
+                    />
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-center gap-3">
                     <button
                       onClick={startImitationCountdown}
@@ -2797,7 +2876,7 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.5 }}
-            className="relative z-10 w-full h-full flex flex-col items-center justify-between py-5 px-4 sm:px-10"
+            className="relative z-10 w-full h-full flex flex-col items-center justify-between py-4 sm:py-5 px-3 sm:px-8 overflow-y-auto md:overflow-hidden"
           >
             {/* Sub-stage 0 (~2 秒儀式感)：% 隨黑白液態波浪湧升聚焦 */}
             {resultSubStage === 0 && (
@@ -2874,7 +2953,7 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                   initial={{ opacity: 0, y: 16 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.45 }}
-                  className="w-full max-w-5xl flex-1 grid grid-cols-1 md:grid-cols-12 gap-5 items-center my-auto pb-4 pt-1"
+                  className="w-full max-w-5xl flex-1 grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-5 items-center my-auto pb-2 pt-1 min-h-0"
                 >
                   {/* 左欄主角：9:16 直式動態配音小卡 (統一黑體風格＋固定字距＋00:00 整段回放) */}
                   <div className="md:col-span-5 flex flex-col items-center justify-center">
@@ -2924,12 +3003,18 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                             onTimeUpdate={(e) => {
                               const t = e.currentTarget.currentTime;
                               setCardVideoTime(t);
+                              if (t >= imitationWindow.endSec) {
+                                const nowMs = performance.now();
+                                if (nowMs - lastLoopResetAtRef.current > 350) {
+                                  lastLoopResetAtRef.current = nowMs;
+                                  stopUserVoiceAudio();
+                                  relayPlayedFlagsRef.current = [false, false];
+                                  e.currentTarget.currentTime = 0;
+                                }
+                                return;
+                              }
                               if (isPlayingUserVoice) {
                                 syncRelayPlaybackAtTime(e.currentTarget, t);
-                              }
-                              if (t >= imitationWindow.endSec) {
-                                relayPlayedFlagsRef.current = [false, false];
-                                e.currentTarget.currentTime = 0;
                               }
                             }}
                             className="absolute inset-0 w-full h-full object-contain opacity-85 group-hover:opacity-100 transition-opacity"
@@ -2959,6 +3044,7 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                               darkSurface={true}
                               ktvMode={true}
                               charSnapshots={charSnapshots}
+                              voiceTune={voiceTune}
                             />
                           )}
                         </div>
@@ -2981,8 +3067,8 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                     </div>
                   </div>
 
-                  {/* 右欄輔助資訊：收斂垂直間距讓下方按鈕往上移、不貼底邊 */}
-                  <div className="md:col-span-7 flex flex-col justify-between space-y-3 bg-white/80 backdrop-blur-md p-5 sm:p-6 rounded-[28px] border border-black/15 shadow-[0_16px_45px_rgba(0,0,0,0.08)]">
+                  {/* 右欄輔助資訊：收斂垂直間距讓下方按鈕顯著上移、不貼底邊 */}
+                  <div className="md:col-span-7 flex flex-col justify-start gap-2.5 sm:gap-3 bg-white/85 backdrop-blur-md p-4 sm:p-5 rounded-[26px] border border-black/15 shadow-[0_16px_45px_rgba(0,0,0,0.08)]">
                     <div>
                       <span className="font-mats-tc text-xs text-black/55 font-medium">
                         和原聲的相似度
@@ -3056,8 +3142,8 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                       </div>
                     </div>
 
-                    {/* 底部行動按鈕：再玩一次 / 回首頁 */}
-                    <div className="flex items-center gap-3 pt-1">
+                    {/* 底部行動按鈕：再玩一次 / 回首頁 (位置上移更醒目) */}
+                    <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 pt-0.5 pb-1">
                       <button
                         onClick={() => {
                           stopUserVoiceAudio();
@@ -3142,6 +3228,19 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
           </div>
         </div>
       )}
+
+      {/* Webcam 手勢免遙控器控制角落預覽 HUD */}
+      <WebcamGestureHud
+        enabled={webcamGestureEnabled}
+        onToggle={() => setWebcamGestureEnabled((prev) => !prev)}
+        paused={webcamGesturePaused}
+        videoRef={webcamGesture.videoRef}
+        status={webcamGesture.status}
+        errorMsg={webcamGesture.errorMsg}
+        holdProgress={webcamGesture.holdProgress}
+        lastGestureLabel={webcamGesture.lastGestureLabel}
+        wristDot={webcamGesture.wristDot}
+      />
 
       {/* 維護者暗樁調試抽屜 */}
       <MaintainerDrawer

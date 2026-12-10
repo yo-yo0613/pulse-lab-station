@@ -112,7 +112,7 @@ export const PROMPT_SCENARIOS: PromptScenario[] = [
     referencePitchCurve: buildPitchCurve(24, 0.32, 0.88),
     charTimings: buildUniformTimings(Array.from(LINE_FAMILY), 8, 12.5),
     scriptCues: [
-      { startSec: 0.3, endSec: 7.8, text: '（前導劇情）九九乘法表爭議現場對峙中…', speaker: 'left' },
+      { startSec: 0.3, endSec: 7.8, text: '這題算出來到底是多少啦？你再說一次看看！', speaker: 'left' },
       { startSec: 8, endSec: 12.5, text: LINE_FAMILY, speaker: 'center', isTarget: true },
     ],
   },
@@ -141,7 +141,7 @@ export const PROMPT_SCENARIOS: PromptScenario[] = [
     referencePitchCurve: buildPitchCurve(24, 0.28, 0.78),
     charTimings: buildUniformTimings(Array.from(LINE_ROOKIE), 6, 8.5),
     scriptCues: [
-      { startSec: 0.3, endSec: 5.8, text: '（班長嚴肅訓話鋪陳中，準備接下一句…）', speaker: 'left' },
+      { startSec: 0.3, endSec: 5.8, text: '立正站好！你這身打扮是在走秀嗎？', speaker: 'left' },
       { startSec: 6, endSec: 8.5, text: LINE_ROOKIE, speaker: 'center', isTarget: true },
     ],
   },
@@ -172,7 +172,7 @@ export const PROMPT_SCENARIOS: PromptScenario[] = [
     referencePitchCurve: buildPitchCurve(28, 0.28, 0.9),
     charTimings: buildUniformTimings(Array.from(LINE_EVIL), 12, 18),
     scriptCues: [
-      { startSec: 0.5, endSec: 11.7, text: '（前導對話情緒堆疊中…準備換李媽媽開口）', speaker: 'right' },
+      { startSec: 0.5, endSec: 11.7, text: '阿姨，我們也只是想知道，這二十年來你們到底是怎麼過的…', speaker: 'right' },
       { startSec: 12, endSec: 18, text: LINE_EVIL, speaker: 'center', isTarget: true },
     ],
   },
@@ -203,7 +203,7 @@ export const PROMPT_SCENARIOS: PromptScenario[] = [
     referencePitchCurve: buildPitchCurve(20, 0.35, 0.92),
     charTimings: buildUniformTimings(Array.from(LINE_HUSBAND), 4, 7),
     scriptCues: [
-      { startSec: 0.3, endSec: 3.8, text: '（前導畫面鋪陳中…準備喊出！）', speaker: 'left' },
+      { startSec: 0.3, endSec: 3.8, text: '哇靠，這招真的帥到沒朋友欸…', speaker: 'left' },
       { startSec: 4, endSec: 7, text: LINE_HUSBAND, speaker: 'center', isTarget: true },
     ],
   },
@@ -234,7 +234,7 @@ export const PROMPT_SCENARIOS: PromptScenario[] = [
     referencePitchCurve: buildPitchCurve(18, 0.42, 0.94),
     charTimings: buildUniformTimings(Array.from(LINE_GRANDMA), 3, 5.5),
     scriptCues: [
-      { startSec: 0.2, endSec: 2.8, text: '（黑貓酷羅蓄力登場…）', speaker: 'left' },
+      { startSec: 0.2, endSec: 2.8, text: '嘿嘿嘿，豆豆…你今天別想逃了！', speaker: 'left' },
       { startSec: 3, endSec: 5.5, text: LINE_GRANDMA, speaker: 'center', isTarget: true },
     ],
   },

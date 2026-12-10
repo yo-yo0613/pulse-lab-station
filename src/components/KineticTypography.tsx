@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useMemo } from 'react';
 import type { AudioMetrics, CharAcousticSnapshot } from '../types/speak';
+import type { VoiceTuneParams } from '../hooks/useVoiceTuner';
 
 export interface KineticTypographyProps {
   text: string;
@@ -18,6 +19,7 @@ export interface KineticTypographyProps {
   playbackProgress?: number;
   isPlaying?: boolean;
   activeCharIndex?: number; // 逐字卡拉OK彈跳焦點 (-1: 待機, 0..N-1: 爆發當前字, >=N: 全句完成)
+  voiceTune?: VoiceTuneParams; // 調音變聲 × 字體即時連動參數
 }
 
 function clamp(val: number, min: number, max: number): number {
@@ -70,6 +72,7 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
   playbackProgress = 0,
   isPlaying = false,
   activeCharIndex,
+  voiceTune,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const charsRef = useRef<(HTMLSpanElement | null)[]>([]);
@@ -191,6 +194,16 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
     // 分支 KTV：PDF 前三頁「2 錄音 / 3 看效果」逐字填色 + 定格聲學快照引擎
     // ========================================================
     if (ktvMode && charSnapshots && charSnapshots.length > 0) {
+      const tunePitch = voiceTune?.pitchSemitones ?? 0;
+      const tuneSpeed = voiceTune?.speedRate ?? 1.0;
+      const tuneEcho = voiceTune?.echoAmount ?? 0;
+      const tuneYOffset = clamp(-tunePitch * 1.1, -10, 10);
+      const tuneWeightDelta = tunePitch < 0 ? Math.abs(tunePitch) * 32 : -tunePitch * 18;
+      const tuneScaleY = clamp(1 + tunePitch * 0.024, 0.84, 1.2);
+      const tuneScaleX = clamp(1 / Math.sqrt(Math.max(0.7, tuneSpeed)), 0.82, 1.24);
+      const tuneSkewX = clamp(-(tuneSpeed - 1) * 18, -9, 7);
+      const tuneEchoScale = 1 + tuneEcho * 0.07;
+
       container.style.transform = 'scale(1.0)';
       container.style.filter = 'none';
       container.style.textShadow = 'none';
@@ -202,7 +215,7 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
 
         const fillPct = clamp(Math.round(snap.fillProgress * 100), 0, 100);
         // 依據該行字數動態限制 maxScale，避免長句在小卡內左右超出或撞行，且僅用 GPU transform 不觸發 Layout Reflow
-        const dynamicMaxScale = count > 18 ? 1.26 : count > 11 ? 1.42 : 1.72;
+        const dynamicMaxScale = count > 20 ? 1.16 : count > 16 ? 1.26 : count > 11 ? 1.42 : 1.72;
         const rawScale = snap.scale;
         // 強化「活潑/大聲放大 vs 冷靜/小聲縮小」視覺對比
         const contrastScale =
@@ -211,11 +224,16 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
             : rawScale <= 0.94
             ? clamp(0.72 + (rawScale - 0.78) * 1.1, 0.72, 0.92)
             : rawScale;
+        const finalScale = clamp(contrastScale * tuneEchoScale, 0.7, dynamicMaxScale);
         const maxY = count > 11 ? 8 : 16;
-        const sY = clamp(snap.yOffset, -maxY, maxY);
-        const sX = clamp(snap.scaleX, 0.88, count > 14 ? 1.45 : 1.85);
+        const sY = clamp(snap.yOffset + tuneYOffset, -maxY - 6, maxY + 6);
+        const sX = clamp(snap.scaleX * tuneScaleX, 0.78, count > 14 ? 1.45 : 1.85);
         // 僅對低語/冷靜字做微調字距，動態縮放全交給 GPU transform
-        const calmWeight = rawScale <= 0.94 ? 300 : clamp(snap.weight, 500, 900);
+        const calmWeight = clamp(
+          Math.round((rawScale <= 0.94 ? 300 : clamp(snap.weight, 500, 900)) + tuneWeightDelta),
+          200,
+          900
+        );
 
         el.style.display = 'inline-block';
         el.style.transformOrigin = 'center center';
@@ -223,7 +241,12 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
         el.style.letterSpacing = '0px';
         el.style.marginLeft = '0px';
         el.style.marginRight = '0px';
-        el.style.transform = `translate3d(0, ${sY.toFixed(1)}px, 0) scaleX(${sX.toFixed(2)}) scale(${contrastScale.toFixed(2)})`;
+        el.style.transform = `translate3d(0, ${sY.toFixed(1)}px, 0) skewX(${tuneSkewX.toFixed(1)}deg) scaleX(${sX.toFixed(2)}) scaleY(${tuneScaleY.toFixed(2)}) scale(${finalScale.toFixed(2)})`;
+
+        const echoShadow =
+          tuneEcho > 0.05
+            ? `${(tuneEcho * 5).toFixed(1)}px 0 ${(tuneEcho * 10).toFixed(0)}px rgba(245, 166, 35, ${(0.28 + tuneEcho * 0.42).toFixed(2)}), -${(tuneEcho * 3).toFixed(1)}px 0 ${(tuneEcho * 8).toFixed(0)}px rgba(255, 255, 255, ${(tuneEcho * 0.35).toFixed(2)})`
+            : '';
 
         if (fillPct >= 99) {
           // 已完成填色或回放中已定格的字：高能量或拉長字使用重點色突顯
@@ -232,11 +255,12 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
           el.style.webkitTextFillColor = 'currentColor';
           el.style.color = snap.isHighlight ? ktvAccentInk : baseInk;
           el.style.opacity = '1';
-          el.style.textShadow = snap.isHighlight
+          const baseShadow = snap.isHighlight
             ? darkSurface
               ? '0 4px 16px rgba(245, 166, 35, 0.38)'
               : '0 4px 12px rgba(0, 0, 0, 0.22)'
-            : 'none';
+            : '';
+          el.style.textShadow = [baseShadow, echoShadow].filter(Boolean).join(', ') || 'none';
         } else if (fillPct > 0) {
           // 正在唸的當前字：由左至右 KTV 漸進填色 + 即時聲學縮放
           el.style.backgroundImage = `linear-gradient(90deg, ${ktvAccentInk} ${fillPct}%, ${dimInk} ${fillPct}%)`;
@@ -244,7 +268,7 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
           el.style.webkitTextFillColor = 'transparent';
           el.style.color = ktvAccentInk;
           el.style.opacity = '1';
-          el.style.textShadow = 'none';
+          el.style.textShadow = echoShadow || 'none';
         } else {
           // 尚未唸到的字：保持半透明基準灰
           el.style.backgroundImage = 'none';
@@ -252,7 +276,7 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
           el.style.webkitTextFillColor = 'currentColor';
           el.style.color = dimInk;
           el.style.opacity = '0.78';
-          el.style.textShadow = 'none';
+          el.style.textShadow = echoShadow || 'none';
         }
       });
       return;
@@ -529,6 +553,7 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
     baseInk,
     dimInk,
     ktvAccentInk,
+    voiceTune,
   ]);
 
   return (
@@ -537,7 +562,9 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
         ref={containerRef}
         className={`relative w-full mx-auto flex flex-wrap items-center justify-center select-none transform-gpu will-change-transform ${
           variant === 'card'
-            ? 'max-w-xs gap-x-1 gap-y-3 leading-[1.7] p-1.5 sm:p-2.5'
+            ? chars.length > 18
+              ? 'max-w-full gap-x-0.5 gap-y-2 leading-[1.85] p-1 sm:p-2'
+              : 'max-w-xs gap-x-1 gap-y-3 leading-[1.7] p-1.5 sm:p-2.5'
             : variant === 'preview'
             ? 'max-w-2xl gap-x-1.5 gap-y-3.5 leading-[1.65] p-2 sm:p-3'
             : 'max-w-4xl gap-x-2 gap-y-5 leading-[1.6] p-6'
@@ -557,7 +584,9 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
               }}
               className={`kinetic-char inline-block font-black transform-gpu transition-[color,opacity] duration-75 ${
                 variant === 'card'
-                  ? chars.length > 16
+                  ? chars.length > 20
+                    ? 'text-xs sm:text-sm'
+                    : chars.length > 15
                     ? 'text-sm sm:text-base'
                     : 'text-base sm:text-lg md:text-xl'
                   : variant === 'preview'
