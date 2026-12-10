@@ -2,6 +2,8 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import type { AudioMetrics, MATSMetricsSummary } from '../types/speak';
 
 const BUFFER_CAPACITY = 900; // 15 秒 * 60 fps = 900 槽位
+const MIC_SOFTWARE_GAIN = 2.8; // 軟體麥克風增益，補償筆電數位麥克風被系統鎖在 50% 時訊號過小的問題
+
 const MACRO_F0_WINDOW = 18; // 300ms @ 60fps 巨觀語調滑動平均窗 (MATS Pitfall 01 防護)
 
 export interface PersonalBaseline {
@@ -291,7 +293,7 @@ export function useAudioAnalyzer(): UseAudioAnalyzerReturn {
     if (micGainRef.current && audioCtxRef.current) {
       const now = audioCtxRef.current.currentTime;
       micGainRef.current.gain.cancelScheduledValues(now);
-      micGainRef.current.gain.setValueAtTime(mute ? 0 : 1, now);
+      micGainRef.current.gain.setValueAtTime(mute ? 0 : MIC_SOFTWARE_GAIN, now);
     }
   }, []);
 
@@ -404,6 +406,7 @@ export function useAudioAnalyzer(): UseAudioAnalyzerReturn {
           const ctx = audioCtxRef.current;
           const source = ctx.createMediaStreamSource(stream);
           const micGain = ctx.createGain();
+          micGain.gain.setValueAtTime(MIC_SOFTWARE_GAIN, ctx.currentTime);
           const compressor = ctx.createDynamicsCompressor();
           const analyser = ctx.createAnalyser();
 
@@ -588,7 +591,7 @@ export function useAudioAnalyzer(): UseAudioAnalyzerReturn {
       recordingStartAudioTimeRef.current = audioCtxRef.current.currentTime;
       if (micGainRef.current) {
         micGainRef.current.gain.cancelScheduledValues(audioCtxRef.current.currentTime);
-        micGainRef.current.gain.setValueAtTime(1.0, audioCtxRef.current.currentTime);
+        micGainRef.current.gain.setValueAtTime(MIC_SOFTWARE_GAIN, audioCtxRef.current.currentTime);
       }
     }
     muteInput(false);
