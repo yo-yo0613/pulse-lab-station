@@ -215,7 +215,7 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
 
         const fillPct = clamp(Math.round(snap.fillProgress * 100), 0, 100);
         // 依據該行字數動態限制 maxScale，避免長句在小卡內左右超出或撞行，且僅用 GPU transform 不觸發 Layout Reflow
-        const dynamicMaxScale = count > 20 ? 1.16 : count > 16 ? 1.26 : count > 11 ? 1.42 : 1.72;
+        const dynamicMaxScale = count > 24 ? 1.1 : count > 20 ? 1.16 : count > 16 ? 1.26 : count > 11 ? 1.42 : 1.72;
         const rawScale = snap.scale;
         // 強化「活潑/大聲放大 vs 冷靜/小聲縮小」視覺對比
         const contrastScale =
@@ -584,7 +584,9 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
               }}
               className={`kinetic-char inline-block font-black transform-gpu transition-[color,opacity] duration-75 ${
                 variant === 'card'
-                  ? chars.length > 20
+                  ? chars.length > 24
+                    ? 'text-[11px] sm:text-xs'
+                    : chars.length > 20
                     ? 'text-xs sm:text-sm'
                     : chars.length > 15
                     ? 'text-sm sm:text-base'

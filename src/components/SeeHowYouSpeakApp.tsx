@@ -1943,7 +1943,7 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                 }}
                 disabled={railIndex === 0}
                 aria-label="上一張影片"
-                className="hidden sm:flex absolute left-1 md:left-3 z-40 w-12 h-12 rounded-full bg-white/90 hover:bg-black hover:text-white border border-black/20 shadow-lg items-center justify-center disabled:opacity-20 cursor-pointer transition-all"
+                className="flex absolute left-1 md:left-3 z-40 w-9 h-9 sm:w-12 sm:h-12 rounded-full bg-white/90 hover:bg-black hover:text-white border border-black/20 shadow-lg items-center justify-center disabled:opacity-20 cursor-pointer transition-all"
               >
                 <ChevronLeft className="w-6 h-6" />
               </button>
@@ -1956,7 +1956,7 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                 }}
                 disabled={railIndex === coverflowRail.length - 1}
                 aria-label="下一張影片"
-                className="hidden sm:flex absolute right-1 md:right-3 z-40 w-12 h-12 rounded-full bg-white/90 hover:bg-black hover:text-white border border-black/20 shadow-lg items-center justify-center disabled:opacity-20 cursor-pointer transition-all"
+                className="flex absolute right-1 md:right-3 z-40 w-9 h-9 sm:w-12 sm:h-12 rounded-full bg-white/90 hover:bg-black hover:text-white border border-black/20 shadow-lg items-center justify-center disabled:opacity-20 cursor-pointer transition-all"
               >
                 <ChevronRight className="w-6 h-6" />
               </button>
@@ -2016,7 +2016,11 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                       zIndex,
                       backgroundColor: bgTone,
                     }}
-                    className={`absolute w-[88vw] max-w-[840px] aspect-[869/493] rounded-[31px] shadow-[0_24px_60px_rgba(0,0,0,0.22)] border overflow-hidden transition-colors ${
+                    className={`absolute w-[92vw] md:w-[88vw] max-w-[840px] rounded-[24px] sm:rounded-[31px] shadow-[0_24px_60px_rgba(0,0,0,0.22)] border transition-colors ${
+                      isCenter
+                        ? 'h-auto max-h-[66dvh] md:max-h-none md:aspect-[869/493] overflow-y-auto md:overflow-hidden'
+                        : 'aspect-[869/493] overflow-hidden'
+                    } ${
                       isCenter
                         ? item.kind === 'tag'
                           ? 'border-black/40 text-white cursor-pointer'
@@ -2103,57 +2107,75 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                         {/* 左欄：原片預覽視窗 + 字幕效果預覽框 */}
                         <div className="md:col-span-7 flex flex-col gap-2.5 justify-between">
                           <div className="relative w-full flex-1 min-h-[155px] rounded-[20px] overflow-hidden bg-black/95 border border-black/15 flex items-center justify-center group">
-                            {(item.scenario.selectionVideoUrl || item.scenario.videoPromptUrl) && (
-                              <video
-                                key={item.scenario.id}
-                                ref={previewVideoRef}
-                                src={item.scenario.selectionVideoUrl || item.scenario.videoPromptUrl}
-                                poster={item.scenario.posterUrl}
-                                preload="auto"
-                                autoPlay
-                                loop
-                                playsInline
-                                muted={previewMuted}
-                                className="w-full h-full object-contain"
-                                onCanPlay={(e) => {
-                                  const v = e.currentTarget;
-                                  if (v.paused) {
-                                    v.play().catch(() => {
-                                      setPreviewMuted(true);
-                                      v.muted = true;
-                                      v.play().catch(() => {});
+                            {item.scenario.isFreeTheater ? (
+                              <div className="w-full h-full flex flex-col items-center justify-center p-5 text-center bg-gradient-to-br from-neutral-900 via-black to-neutral-950 text-white">
+                                <span className="px-3 py-1 rounded-full bg-white/10 border border-white/20 font-iosevka text-[10px] tracking-[0.2em] text-[#F5A623] mb-2">
+                                  30s EMOTION THEATER
+                                </span>
+                                <p className="font-mats-tc text-sm sm:text-base font-bold text-white/90">
+                                  不綁原片畫面 · 自由聲音演技舞台
+                                </p>
+                                <span className="font-mats-tc text-[11px] text-white/55 mt-1">
+                                  直接開口演繹「起 → 承 → 轉 → 合」情緒反差
+                                </span>
+                              </div>
+                            ) : (
+                              <>
+                                {(item.scenario.selectionVideoUrl || item.scenario.videoPromptUrl) && (
+                                  <video
+                                    key={item.scenario.id}
+                                    ref={previewVideoRef}
+                                    src={item.scenario.selectionVideoUrl || item.scenario.videoPromptUrl}
+                                    poster={item.scenario.posterUrl}
+                                    preload="auto"
+                                    autoPlay
+                                    loop
+                                    playsInline
+                                    muted={previewMuted}
+                                    className="w-full h-full object-contain"
+                                    onCanPlay={(e) => {
+                                      const v = e.currentTarget;
+                                      if (v.paused) {
+                                        v.play().catch(() => {
+                                          setPreviewMuted(true);
+                                          v.muted = true;
+                                          v.play().catch(() => {});
+                                        });
+                                      }
+                                    }}
+                                    onPlay={() => setIsVideoPlayingUnmuted(!previewMuted)}
+                                    onPause={() => setIsVideoPlayingUnmuted(false)}
+                                  />
+                                )}
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setPreviewMuted((m) => {
+                                      const next = !m;
+                                      setIsVideoPlayingUnmuted(!next);
+                                      return next;
                                     });
-                                  }
-                                }}
-                                onPlay={() => setIsVideoPlayingUnmuted(!previewMuted)}
-                                onPause={() => setIsVideoPlayingUnmuted(false)}
-                              />
+                                  }}
+                                  className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/75 hover:bg-black text-white font-iosevka text-[10px] flex items-center gap-1.5 backdrop-blur-md cursor-pointer transition-all"
+                                >
+                                  {previewMuted ? (
+                                    <>
+                                      <VolumeX className="w-3 h-3 text-white/70" />
+                                      <span>開啟原片聲音</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Volume2 className="w-3 h-3 text-white animate-pulse" />
+                                      <span>播放原聲中</span>
+                                    </>
+                                  )}
+                                </button>
+                              </>
                             )}
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setPreviewMuted((m) => {
-                                  const next = !m;
-                                  setIsVideoPlayingUnmuted(!next);
-                                  return next;
-                                });
-                              }}
-                              className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/75 hover:bg-black text-white font-iosevka text-[10px] flex items-center gap-1.5 backdrop-blur-md cursor-pointer transition-all"
-                            >
-                              {previewMuted ? (
-                                <>
-                                  <VolumeX className="w-3 h-3 text-white/70" />
-                                  <span>開啟原片聲音</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Volume2 className="w-3 h-3 text-white animate-pulse" />
-                                  <span>播放原聲中</span>
-                                </>
-                              )}
-                            </button>
                             <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-black/70 text-white/90 font-iosevka text-[10px]">
-                              {item.scenario.selectionVideoUrl
+                              {item.scenario.isFreeTheater
+                                ? `自由劇場 · ${scImitateDur} 秒`
+                                : item.scenario.selectionVideoUrl
                                 ? `精華預覽 · 模仿 ${scImitateDur} 秒`
                                 : `模仿段 ${formatTimeShort(item.scenario.imitateStartSec ?? 0.5)}–${formatTimeShort(item.scenario.imitateEndSec ?? 5.5)}`}
                             </span>
