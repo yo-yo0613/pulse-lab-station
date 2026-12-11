@@ -556,8 +556,51 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
     voiceTune,
   ]);
 
+  const isPeakShatter = audioMetrics.isVoiceActive && audioMetrics.smoothVolume > 68;
+  const shatterIntensity = isPeakShatter
+    ? clamp((audioMetrics.smoothVolume - 68) / 32, 0.2, 1.0)
+    : 0;
+
   return (
-    <div className="w-full flex flex-col items-center">
+    <div className="w-full flex flex-col items-center relative">
+      {/* 爆麥幾何碎裂／水晶碎片炸開再收縮特效 */}
+      <svg
+        aria-hidden="true"
+        viewBox="-120 -60 240 120"
+        className="pointer-events-none absolute inset-0 w-full h-full z-20 overflow-visible transition-opacity duration-150"
+        style={{
+          opacity: isPeakShatter ? 0.92 : 0,
+        }}
+      >
+        {[
+          { pts: '-10,-8 -2,-18 6,-6', dx: -64, dy: -36, rot: -42 },
+          { pts: '4,-12 16,-16 12,-3', dx: 58, dy: -38, rot: 35 },
+          { pts: '-16,2 -6,-4 -8,10', dx: -76, dy: 8, rot: -65 },
+          { pts: '10,0 22,6 12,12', dx: 78, dy: 12, rot: 54 },
+          { pts: '-8,8 2,16 -12,20', dx: -44, dy: 42, rot: -28 },
+          { pts: '6,8 18,16 4,22', dx: 48, dy: 40, rot: 48 },
+          { pts: '-2,-16 8,-24 10,-12', dx: 6, dy: -48, rot: 18 },
+          { pts: '-20,-10 -10,-14 -14,-2', dx: -52, dy: -22, rot: -75 },
+        ].map((shard, sIdx) => {
+          const tx = shard.dx * shatterIntensity;
+          const ty = shard.dy * shatterIntensity;
+          const rot = shard.rot * shatterIntensity;
+          const sc = 0.55 + shatterIntensity * 0.75;
+          return (
+            <polygon
+              key={sIdx}
+              points={shard.pts}
+              fill={darkSurface ? (sIdx % 2 === 0 ? '#F5A623' : '#FFFFFF') : sIdx % 2 === 0 ? '#111111' : '#555555'}
+              style={{
+                transform: `translate(${tx.toFixed(1)}px, ${ty.toFixed(1)}px) rotate(${rot.toFixed(0)}deg) scale(${sc.toFixed(2)})`,
+                transformOrigin: '0px 0px',
+                transition: 'transform 110ms cubic-bezier(0.22, 1, 0.36, 1)',
+              }}
+            />
+          );
+        })}
+      </svg>
+
       <div
         ref={containerRef}
         className={`relative w-full mx-auto flex flex-wrap items-center justify-center select-none transform-gpu will-change-transform ${
