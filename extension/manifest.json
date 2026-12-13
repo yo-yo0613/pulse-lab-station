@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "See How You Speak // YouTube 動態字幕",
+  "version": "1.0.0",
+  "description": "即時將 YouTube 影片與 Podcast 的聲音情緒（音量、音高、爆麥）轉譯為 MATS 動態字體與 IMPULSE 放射爆炸字幕。",
+  "permissions": ["storage"],
+  "host_permissions": ["https://www.youtube.com/*"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "See How You Speak 動態字幕"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

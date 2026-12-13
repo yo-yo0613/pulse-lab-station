@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useMemo } from 'react';
+import React, { useEffect, useRef, useMemo, useId } from 'react';
 import type { AudioMetrics, CharAcousticSnapshot } from '../types/speak';
 import type { VoiceTuneParams } from '../hooks/useVoiceTuner';
 
@@ -77,6 +77,8 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const charsRef = useRef<(HTMLSpanElement | null)[]>([]);
   const phaseTickRef = useRef<number>(0);
+  const rawUid = useId().replace(/:/g, '');
+  const impulseFilterId = `mats-impulse-burst-${rawUid}`;
 
   const isMonochrome = aestheticMode === 'monochrome';
   const baseInk = darkSurface ? '#FFFFFF' : isMonochrome ? '#000000' : '#FFFFFF';
@@ -561,49 +563,62 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
     ? clamp((audioMetrics.smoothVolume - 68) / 32, 0.2, 1.0)
     : 0;
 
+  // 圖 1：30 芒漫畫放射尖刺爆裂輪廓（僅在爆麥峰值瞬間彈出）
+  const comicSpikePoints = useMemo(() => {
+    const pts: string[] = [];
+    const spikes = 28;
+    for (let i = 0; i < spikes * 2; i++) {
+      const angle = (i / (spikes * 2)) * Math.PI * 2;
+      const isOuter = i % 2 === 0;
+      const rX = isOuter ? (i % 4 === 0 ? 118 : 94) : 44;
+      const rY = isOuter ? (i % 4 === 0 ? 58 : 44) : 22;
+      pts.push(`${(Math.cos(angle) * rX).toFixed(1)},${(Math.sin(angle) * rY).toFixed(1)}`);
+    }
+    return pts.join(' ');
+  }, []);
+
   return (
     <div className="w-full flex flex-col items-center relative">
-      {/* 爆麥幾何碎裂／水晶碎片炸開再收縮特效 */}
+      {/* 圖 2 (IMPULSE) + 圖 1 (漫畫多芒黑刺) 雙重放射爆炸特效（僅爆麥時開啟，平時零開銷） */}
       <svg
         aria-hidden="true"
-        viewBox="-120 -60 240 120"
-        className="pointer-events-none absolute inset-0 w-full h-full z-20 overflow-visible transition-opacity duration-150"
+        viewBox="-130 -66 260 132"
+        className="pointer-events-none absolute inset-0 w-full h-full z-0 overflow-visible"
         style={{
-          opacity: isPeakShatter ? 0.92 : 0,
+          opacity: isPeakShatter ? 0.9 : 0,
+          transform: `scale(${(0.55 + shatterIntensity * 0.65).toFixed(2)}) rotate(${(shatterIntensity * 6).toFixed(1)}deg)`,
+          transition: 'opacity 90ms ease-out, transform 110ms cubic-bezier(0.22, 1, 0.36, 1)',
         }}
       >
-        {[
-          { pts: '-10,-8 -2,-18 6,-6', dx: -64, dy: -36, rot: -42 },
-          { pts: '4,-12 16,-16 12,-3', dx: 58, dy: -38, rot: 35 },
-          { pts: '-16,2 -6,-4 -8,10', dx: -76, dy: 8, rot: -65 },
-          { pts: '10,0 22,6 12,12', dx: 78, dy: 12, rot: 54 },
-          { pts: '-8,8 2,16 -12,20', dx: -44, dy: 42, rot: -28 },
-          { pts: '6,8 18,16 4,22', dx: 48, dy: 40, rot: 48 },
-          { pts: '-2,-16 8,-24 10,-12', dx: 6, dy: -48, rot: 18 },
-          { pts: '-20,-10 -10,-14 -14,-2', dx: -52, dy: -22, rot: -75 },
-        ].map((shard, sIdx) => {
-          const tx = shard.dx * shatterIntensity;
-          const ty = shard.dy * shatterIntensity;
-          const rot = shard.rot * shatterIntensity;
-          const sc = 0.55 + shatterIntensity * 0.75;
-          return (
-            <polygon
-              key={sIdx}
-              points={shard.pts}
-              fill={darkSurface ? (sIdx % 2 === 0 ? '#F5A623' : '#FFFFFF') : sIdx % 2 === 0 ? '#111111' : '#555555'}
-              style={{
-                transform: `translate(${tx.toFixed(1)}px, ${ty.toFixed(1)}px) rotate(${rot.toFixed(0)}deg) scale(${sc.toFixed(2)})`,
-                transformOrigin: '0px 0px',
-                transition: 'transform 110ms cubic-bezier(0.22, 1, 0.36, 1)',
-              }}
+        <defs>
+          <filter id={impulseFilterId} x="-25%" y="-25%" width="150%" height="150%">
+            <feTurbulence
+              type="fractalNoise"
+              baseFrequency="0.06 0.22"
+              numOctaves="2"
+              seed="7"
+              result="noise"
             />
-          );
-        })}
+            <feDisplacementMap
+              in="SourceGraphic"
+              in2="noise"
+              scale={isPeakShatter ? Math.round(10 + shatterIntensity * 22) : 0}
+              xChannelSelector="R"
+              yChannelSelector="G"
+            />
+          </filter>
+        </defs>
+        <polygon
+          points={comicSpikePoints}
+          fill={darkSurface ? 'rgba(245, 166, 35, 0.28)' : 'rgba(17, 17, 17, 0.14)'}
+          stroke={darkSurface ? '#F5A623' : '#111111'}
+          strokeWidth={isPeakShatter ? 1.4 : 0}
+        />
       </svg>
 
       <div
         ref={containerRef}
-        className={`relative w-full mx-auto flex flex-wrap items-center justify-center select-none transform-gpu will-change-transform ${
+        className={`relative z-10 w-full mx-auto flex flex-wrap items-center justify-center select-none transform-gpu will-change-transform ${
           variant === 'card'
             ? chars.length > 18
               ? 'max-w-full gap-x-0.5 gap-y-2 leading-[1.85] p-1 sm:p-2'
@@ -615,6 +630,7 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
         style={{
           fontFamily:
             "'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', ui-sans-serif, system-ui, sans-serif",
+          filter: isPeakShatter ? `url(#${impulseFilterId})` : 'none',
         }}
       >
         {chars.map((char, index) => {
