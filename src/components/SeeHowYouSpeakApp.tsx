@@ -12,7 +12,7 @@ import type {
 import type { OmniActionType, OmniInputSource } from '../types/omniInput';
 import { PROMPT_SCENARIOS, SCENARIO_TAGS, type ScenarioTagMeta } from '../config/speakScenarios';
 import { useAudioAnalyzer } from '../hooks/useAudioAnalyzer';
-import { useVoiceTuner } from '../hooks/useVoiceTuner';
+import { useVoiceTuner, type MidiNavCommand } from '../hooks/useVoiceTuner';
 import { useWebcamGesture, type WebcamGestureCommand } from '../hooks/useWebcamGesture';
 import { useOmniInput } from '../hooks/useOmniInput';
 import { KineticTypography } from './KineticTypography';
@@ -425,6 +425,8 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
   const [enableVoiceVad, setEnableVoiceVad] = useState(false);
   const [isVideoPlayingUnmuted, setIsVideoPlayingUnmuted] = useState(false);
   const [webcamGestureEnabled, setWebcamGestureEnabled] = useState(false);
+  const [midiNavToast, setMidiNavToast] = useState<string>('');
+  const midiNavHandlerRef = useRef<(cmd: MidiNavCommand) => void>(() => {});
 
   const {
     audioMetrics,
@@ -460,7 +462,10 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
     ccMap,
     learningParam,
     setLearningParam,
-  } = useVoiceTuner({ onMicGainChange: setMicGainMultiplier });
+  } = useVoiceTuner({
+    onMicGainChange: setMicGainMultiplier,
+    onNavCommand: (cmd) => midiNavHandlerRef.current(cmd),
+  });
 
   const audioMetricsRef = useRef<AudioMetrics>(audioMetrics);
   useEffect(() => {
@@ -1554,6 +1559,57 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
     onCommand: handleWebcamGestureCommand,
   });
 
+  // 8c. KORG nanoKONTROL2 實體按鍵導覽（倒數鎖定；RECORD 中按 STOP 優先完成錄音進看效果）
+  const handleMidiNavCommand = useCallback(
+    (cmd: MidiNavCommand) => {
+      if (speakState === 'RECORDING' && studioStep === 'COUNTDOWN') return;
+      resetResultCountdown();
+      const label =
+        cmd === 'PREV' ? 'MIDI 導覽：上一張' : cmd === 'NEXT' ? 'MIDI 導覽：確認' : 'MIDI 導覽：返回';
+      setMidiNavToast(label);
+      window.setTimeout(() => setMidiNavToast(''), 1400);
+
+      if (cmd === 'PREV') {
+        handleOmniAction('PREV_STEP', 'midi');
+        return;
+      }
+      if (cmd === 'NEXT') {
+        if (speakState === 'PROMPT_VIDEO') {
+          if (activeRailItem?.kind === 'tag') {
+            moveRailTo(railIndex + 1);
+          } else {
+            handleOmniAction('NEXT_STEP', 'midi');
+          }
+        } else {
+          handleOmniAction('NEXT_STEP', 'midi');
+        }
+        return;
+      }
+      if (cmd === 'BACK') {
+        if (speakState === 'RECORDING' && studioStep === 'RECORD' && isActivelyRecording) {
+          stopStudioRecordingToReview();
+        } else if (speakState === 'SCORE_ANALYSIS') {
+          handleRestart();
+        } else {
+          handleOmniAction('PREV_STEP', 'midi');
+        }
+      }
+    },
+    [
+      speakState,
+      studioStep,
+      isActivelyRecording,
+      activeRailItem,
+      railIndex,
+      moveRailTo,
+      resetResultCountdown,
+      handleOmniAction,
+      stopStudioRecordingToReview,
+      handleRestart,
+    ]
+  );
+  midiNavHandlerRef.current = handleMidiNavCommand;
+
   // 結算海報 QR Code URL (與 SpeakExportModal 共用統一規範，離線攜帶聲學 DNA 切片)
   const shareQrUrl = useMemo(() => {
     if (!scoreResult) return '';
@@ -1674,6 +1730,12 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                   </>
                 )}
               </button>
+            )}
+
+            {midiNavToast && (
+              <span className="px-2.5 py-1 rounded-full bg-black text-[#F5A623] font-mats-tc text-[10px] font-bold shadow-sm">
+                {midiNavToast}
+              </span>
             )}
 
             {/* 麥克風收音增益滑桿 (與 KORG nanoKONTROL2 第 8 軌 CC7/CC23 雙向同步) */}

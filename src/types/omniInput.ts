@@ -14,6 +14,7 @@ export type OmniInputSource =
   | 'voice_vad'
   | 'remote_web'
   | 'webcam_gesture'
+  | 'midi'
   | 'watchdog';
 
 export interface OmniActionMessage {

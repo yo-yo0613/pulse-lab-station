@@ -38,6 +38,11 @@ export interface MidiCcMap {
   echoAmount: number | null;
 }
 
+export type MidiNavCommand = 'PREV' | 'NEXT' | 'BACK';
+
+const DEFAULT_NAV_PREV_CCS = new Set([43, 58]); // ◀◀ / TRACK ◀
+const DEFAULT_NAV_NEXT_CCS = new Set([44, 45, 59]); // ▶▶ / ● REC / TRACK ▶
+const DEFAULT_NAV_BACK_CCS = new Set([42, 46]); // ■ STOP / CYCLE
 // KORG nanoKONTROL2 預設推桿 (CC 0,1,2,7) 與旋鈕 (CC 16,17,18,23) 優先對應
 const DEFAULT_PITCH_CCS = new Set([0, 16, 21, 74]);
 const DEFAULT_SPEED_CCS = new Set([1, 17, 22, 71]);
@@ -53,10 +58,16 @@ function clamp(val: number, min: number, max: number): number {
  * 1. Web Audio API 即時變調（detune）、變速（playbackRate）與空間回音（Delay + Lowpass）
  * 2. Web MIDI API 旋鈕雙向連動（支援常見 CC 預設映射 + 自動學習前 3 顆旋鈕 + 指定學習）
  */
-export function useVoiceTuner(options?: { onMicGainChange?: (gain: number) => void }) {
+export function useVoiceTuner(options?: {
+  onMicGainChange?: (gain: number) => void;
+  onNavCommand?: (cmd: MidiNavCommand) => void;
+}) {
   const [voiceTune, setVoiceTune] = useState<VoiceTuneParams>(DEFAULT_VOICE_TUNE);
   const onMicGainChangeRef = useRef(options?.onMicGainChange);
   onMicGainChangeRef.current = options?.onMicGainChange;
+  const onNavCommandRef = useRef(options?.onNavCommand);
+  onNavCommandRef.current = options?.onNavCommand;
+  const lastNavAtRef = useRef<number>(0);
   const [midiStatus, setMidiStatus] = useState<MidiStatus>('idle');
   const [midiDeviceName, setMidiDeviceName] = useState<string>('');
   const [lastMidiCc, setLastMidiCc] = useState<{ cc: number; value: number } | null>(null);
@@ -316,6 +327,28 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
       if (map.echoAmount === cc) {
         applyCcToParam('echoAmount', norm01);
         return;
+      }
+
+      // 2b. 導覽按鍵偵測（CC 互斥：已綁定給滑桿的 CC 絕對不觸發導覽；僅按下 >=64 觸發，500ms 冷卻防連跳）
+      if (rawVal >= 64) {
+        const nowMs = performance.now();
+        if (nowMs - lastNavAtRef.current > 500) {
+          if (DEFAULT_NAV_PREV_CCS.has(cc)) {
+            lastNavAtRef.current = nowMs;
+            onNavCommandRef.current?.('PREV');
+            return;
+          }
+          if (DEFAULT_NAV_NEXT_CCS.has(cc)) {
+            lastNavAtRef.current = nowMs;
+            onNavCommandRef.current?.('NEXT');
+            return;
+          }
+          if (DEFAULT_NAV_BACK_CCS.has(cc)) {
+            lastNavAtRef.current = nowMs;
+            onNavCommandRef.current?.('BACK');
+            return;
+          }
+        }
       }
 
       // 3. KORG nanoKONTROL2 / 常見硬體預設 CC 對應
