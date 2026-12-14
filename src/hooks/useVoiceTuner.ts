@@ -38,9 +38,11 @@ export interface MidiCcMap {
   echoAmount: number | null;
 }
 
-const DEFAULT_PITCH_CCS = new Set([1, 7, 16, 21, 74]);
-const DEFAULT_SPEED_CCS = new Set([2, 17, 22, 71]);
-const DEFAULT_ECHO_CCS = new Set([3, 18, 23, 91]);
+// KORG nanoKONTROL2 預設推桿 (CC 0,1,2,7) 與旋鈕 (CC 16,17,18,23) 優先對應
+const DEFAULT_PITCH_CCS = new Set([0, 16, 21, 74]);
+const DEFAULT_SPEED_CCS = new Set([1, 17, 22, 71]);
+const DEFAULT_ECHO_CCS = new Set([2, 18, 91]);
+const DEFAULT_MIC_GAIN_CCS = new Set([7, 23]);
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
@@ -51,8 +53,10 @@ function clamp(val: number, min: number, max: number): number {
  * 1. Web Audio API 即時變調（detune）、變速（playbackRate）與空間回音（Delay + Lowpass）
  * 2. Web MIDI API 旋鈕雙向連動（支援常見 CC 預設映射 + 自動學習前 3 顆旋鈕 + 指定學習）
  */
-export function useVoiceTuner() {
+export function useVoiceTuner(options?: { onMicGainChange?: (gain: number) => void }) {
   const [voiceTune, setVoiceTune] = useState<VoiceTuneParams>(DEFAULT_VOICE_TUNE);
+  const onMicGainChangeRef = useRef(options?.onMicGainChange);
+  onMicGainChangeRef.current = options?.onMicGainChange;
   const [midiStatus, setMidiStatus] = useState<MidiStatus>('idle');
   const [midiDeviceName, setMidiDeviceName] = useState<string>('');
   const [lastMidiCc, setLastMidiCc] = useState<{ cc: number; value: number } | null>(null);
@@ -287,7 +291,12 @@ export function useVoiceTuner() {
         return;
       }
 
-      // 3. 常見硬體預設 CC 對應
+      // 3. KORG nanoKONTROL2 / 常見硬體預設 CC 對應
+      if (DEFAULT_MIC_GAIN_CCS.has(cc)) {
+        const nextGain = Number((1.0 + norm01 * 11.0).toFixed(1));
+        onMicGainChangeRef.current?.(nextGain);
+        return;
+      }
       if (DEFAULT_PITCH_CCS.has(cc)) {
         applyCcToParam('pitchSemitones', norm01);
         return;

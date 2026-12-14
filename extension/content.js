@@ -12,6 +12,16 @@
   let manualBurstUntil = 0;
 
   let currentCaptionText = '';
+  let charSpans = [];
+  let charLocked = [];
+  let cursorFloat = 0;
+  let lastTickMs = performance.now();
+
+  // 僅採樣有聲幀的 4 秒滑動自行標準化緩衝區（隱性問題 02 & 05）
+  const voicedRmsRing = [];
+  const MAX_VOICED_SAMPLES = 240; // ~4s @ 60fps
+  let peakCountInLine = 0;
+
   let playerEl = null;
   let videoEl = null;
   let shadowRoot = null;
@@ -31,7 +41,6 @@
     return Math.max(min, Math.min(max, val));
   }
 
-  // 在主頁面的 document.head 宣告字型，避免 Shadow DOM @font-face 隔離問題
   function ensureHeadFontStyle() {
     if (document.getElementById('mats-yt-font-style')) return;
     const style = document.createElement('style');
@@ -60,7 +69,7 @@
         const src = audioCtx.createMediaElementSource(video);
         const analyser = audioCtx.createAnalyser();
         analyser.fftSize = 1024;
-        analyser.smoothingTimeConstant = 0.45;
+        analyser.smoothingTimeConstant = 0.42;
         src.connect(analyser);
         src.connect(audioCtx.destination);
         sourceMap.set(video, src);
@@ -79,14 +88,13 @@
     for (let i = 0; i < spikes * 2; i++) {
       const angle = (i / (spikes * 2)) * Math.PI * 2;
       const isOuter = i % 2 === 0;
-      const rX = isOuter ? (i % 4 === 0 ? 124 : 96) : 44;
-      const rY = isOuter ? (i % 4 === 0 ? 58 : 44) : 22;
+      const rX = isOuter ? (i % 4 === 0 ? 112 : 88) : 46;
+      const rY = isOuter ? (i % 4 === 0 ? 48 : 36) : 20;
       pts.push(`${(Math.cos(angle) * rX).toFixed(1)},${(Math.sin(angle) * rY).toFixed(1)}`);
     }
     return pts.join(' ');
   }
 
-  // 全數使用 createElement / createElementNS，完全避開 innerHTML 以符合 YouTube Trusted Types CSP
   function mountOverlay(player) {
     if (!player || player.querySelector('#mats-yt-host')) return;
 
@@ -105,7 +113,7 @@
         position: absolute;
         left: 6%;
         right: 6%;
-        bottom: 13%;
+        bottom: 12%;
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -116,36 +124,44 @@
       .text-wrap {
         position: relative;
         z-index: 2;
-        max-width: 88%;
+        max-width: 90%;
         padding: 10px 18px;
         text-align: center;
         font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
-        font-weight: 800;
-        line-height: 1.45;
+        font-weight: 700;
+        line-height: 1.5;
         color: #ffffff;
-        text-shadow: 0 3px 14px rgba(0, 0, 0, 0.85);
-        transform-origin: center center;
-        will-change: transform, font-weight, filter;
-        transition: color 120ms ease;
+        text-shadow: 0 3px 14px rgba(0, 0, 0, 0.9);
         word-break: break-word;
+      }
+      .ch {
+        display: inline-block;
+        transform-origin: center center;
+        will-change: transform, font-weight, color, filter;
+        transition: transform 90ms ease-out, color 100ms ease;
       }
       .capsule {
         position: absolute;
         right: 14px;
-        bottom: 58px;
+        top: 14px;
         z-index: 40;
         display: flex;
         align-items: center;
         gap: 6px;
         padding: 5px 10px;
         border-radius: 999px;
-        background: rgba(17, 17, 17, 0.82);
+        background: rgba(17, 17, 17, 0.78);
         border: 1px solid rgba(255, 255, 255, 0.2);
         backdrop-filter: blur(8px);
         pointer-events: auto;
         font-family: "Noto Sans TC", system-ui, sans-serif;
         font-size: 11px;
         color: #ffffff;
+        opacity: 0.22;
+        transition: opacity 180ms ease;
+      }
+      .capsule:hover, .capsule:focus-within {
+        opacity: 1;
       }
       .capsule button {
         border: none;
@@ -162,7 +178,7 @@
         color: #111111;
       }
       .capsule input[type="range"] {
-        width: 56px;
+        width: 52px;
         accent-color: #f5a623;
         cursor: pointer;
       }
@@ -175,24 +191,24 @@
     spikeSvgEl = document.createElementNS(SVG_NS, 'svg');
     spikeSvgEl.setAttribute('viewBox', '-135 -68 270 136');
     spikeSvgEl.style.position = 'absolute';
-    spikeSvgEl.style.width = '360px';
-    spikeSvgEl.style.height = '150px';
+    spikeSvgEl.style.width = '280px';
+    spikeSvgEl.style.height = '115px';
     spikeSvgEl.style.overflow = 'visible';
     spikeSvgEl.style.pointerEvents = 'none';
     spikeSvgEl.style.opacity = '0';
-    spikeSvgEl.style.transition = 'opacity 90ms ease-out, transform 110ms cubic-bezier(0.22, 1, 0.36, 1)';
+    spikeSvgEl.style.transition = 'opacity 100ms ease-out, transform 120ms cubic-bezier(0.22, 1, 0.36, 1)';
 
     const defs = document.createElementNS(SVG_NS, 'defs');
     const filter = document.createElementNS(SVG_NS, 'filter');
     filter.setAttribute('id', 'mats-yt-impulse');
-    filter.setAttribute('x', '-25%');
-    filter.setAttribute('y', '-25%');
-    filter.setAttribute('width', '150%');
-    filter.setAttribute('height', '150%');
+    filter.setAttribute('x', '-20%');
+    filter.setAttribute('y', '-20%');
+    filter.setAttribute('width', '140%');
+    filter.setAttribute('height', '140%');
 
     const turb = document.createElementNS(SVG_NS, 'feTurbulence');
     turb.setAttribute('type', 'fractalNoise');
-    turb.setAttribute('baseFrequency', '0.06 0.22');
+    turb.setAttribute('baseFrequency', '0.05 0.18');
     turb.setAttribute('numOctaves', '2');
     turb.setAttribute('seed', '7');
     turb.setAttribute('result', 'noise');
@@ -211,9 +227,9 @@
 
     const poly = document.createElementNS(SVG_NS, 'polygon');
     poly.setAttribute('points', buildSpikePoints());
-    poly.setAttribute('fill', 'rgba(245, 166, 35, 0.3)');
-    poly.setAttribute('stroke', '#f5a623');
-    poly.setAttribute('stroke-width', '1.6');
+    poly.setAttribute('fill', 'rgba(245, 166, 35, 0.18)');
+    poly.setAttribute('stroke', 'rgba(245, 166, 35, 0.65)');
+    poly.setAttribute('stroke-width', '1.2');
     spikeSvgEl.appendChild(poly);
 
     textEl = document.createElement('div');
@@ -223,7 +239,7 @@
     stageEl.appendChild(textEl);
     shadowRoot.appendChild(stageEl);
 
-    // 右下角極簡控制膠囊（決策 4-A）
+    // 右上角自動半透明隱藏控制膠囊（不干擾底部字幕）
     const capsule = document.createElement('div');
     capsule.className = 'capsule';
 
@@ -262,8 +278,8 @@
     burstBtnEl.addEventListener('click', () => {
       if (videoEl) ensureAudioConnected(videoEl);
       manualBurstUntil = performance.now() + 450;
-      if (!currentCaptionText && textEl) {
-        textEl.textContent = 'IMPULSE // 爆麥測試中！';
+      if (!currentCaptionText) {
+        rebuildCharSpans('我真的不想再聽一遍了！');
       }
     });
 
@@ -275,6 +291,24 @@
 
     player.appendChild(host);
     syncEnabledClass();
+  }
+
+  function rebuildCharSpans(text) {
+    if (!textEl) return;
+    while (textEl.firstChild) {
+      textEl.removeChild(textEl.firstChild);
+    }
+    const chars = Array.from(text.length > 28 ? text.slice(-28) : text);
+    charSpans = chars.map((ch) => {
+      const span = document.createElement('span');
+      span.className = 'ch';
+      span.textContent = ch === ' ' ? '\u00A0' : ch;
+      textEl.appendChild(span);
+      return span;
+    });
+    charLocked = new Array(chars.length).fill(false);
+    cursorFloat = 0;
+    peakCountInLine = 0;
   }
 
   function syncEnabledClass() {
@@ -297,9 +331,9 @@
     if (!playerEl || !textEl) return;
     const segments = playerEl.querySelectorAll('.ytp-caption-segment');
     if (!segments || segments.length === 0) {
-      if (performance.now() > manualBurstUntil) {
+      if (performance.now() > manualBurstUntil && currentCaptionText) {
         currentCaptionText = '';
-        textEl.textContent = '';
+        rebuildCharSpans('');
       }
       return;
     }
@@ -309,65 +343,114 @@
       .join(' ')
       .trim();
 
-    if (joined && joined !== currentCaptionText) {
+    if (!joined || joined === currentCaptionText) return;
+
+    // 若只是自動字幕往後追加新字，保留既有定格狀態並快速追上游標
+    if (currentCaptionText && joined.startsWith(currentCaptionText) && joined.length <= 28) {
+      const extraChars = Array.from(joined.slice(currentCaptionText.length));
+      extraChars.forEach((ch) => {
+        const span = document.createElement('span');
+        span.className = 'ch';
+        span.textContent = ch === ' ' ? '\u00A0' : ch;
+        textEl.appendChild(span);
+        charSpans.push(span);
+        charLocked.push(false);
+      });
       currentCaptionText = joined;
-      // 最多保留最後 36 字，避免長段佔滿畫面
-      textEl.textContent = joined.length > 36 ? joined.slice(-36) : joined;
+      return;
     }
+
+    currentCaptionText = joined;
+    rebuildCharSpans(joined);
   }
 
   function startRenderLoop() {
     if (rafId !== null) cancelAnimationFrame(rafId);
-    const freqBuf = new Uint8Array(512);
+    const waveBuf = new Uint8Array(512);
 
     const tick = () => {
-      if (matsEnabled && textEl && videoEl) {
-        const now = performance.now();
+      const now = performance.now();
+      const dtSec = clamp((now - lastTickMs) / 1000, 0.008, 0.1);
+      lastTickMs = now;
+
+      const isAd = Boolean(playerEl && playerEl.classList.contains('ad-showing'));
+      if (isAd) {
+        voicedRmsRing.length = 0;
+        if (stageEl) stageEl.style.opacity = '0';
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+      if (stageEl) stageEl.style.opacity = '1';
+
+      if (matsEnabled && textEl && videoEl && charSpans.length > 0) {
         const isManualBurst = now < manualBurstUntil;
-        let normVol = 0;
+        let rms = 0;
 
         const analyser = analyserMap.get(videoEl);
         if (analyser && !videoEl.paused) {
-          analyser.getByteTimeDomainData(freqBuf);
+          analyser.getByteTimeDomainData(waveBuf);
           let sumSq = 0;
-          for (let i = 0; i < freqBuf.length; i++) {
-            const v = (freqBuf[i] - 128) / 128;
+          for (let i = 0; i < waveBuf.length; i++) {
+            const v = (waveBuf[i] - 128) / 128;
             sumSq += v * v;
           }
-          const rms = Math.sqrt(sumSq / freqBuf.length);
-          normVol = clamp(rms * 280 * sensitivity, 0, 100);
+          rms = Math.sqrt(sumSq / waveBuf.length);
         }
 
-        if (isManualBurst) {
-          normVol = 92;
+        const isVoiced = rms > 0.015 || isManualBurst;
+        if (rms > 0.015) {
+          voicedRmsRing.push(rms);
+          if (voicedRmsRing.length > MAX_VOICED_SAMPLES) voicedRmsRing.shift();
         }
 
-        const hasText = Boolean((textEl.textContent || '').trim());
-        const isBurst = hasText && normVol > 68;
-        const burstIntensity = isBurst ? clamp((normVol - 68) / 32, 0.2, 1.0) : 0;
+        // 自行標準化：只跟講者過去 4 秒有聲平均比
+        let avgRms = 0.06;
+        if (voicedRmsRing.length >= 15) {
+          let sum = 0;
+          for (let i = 0; i < voicedRmsRing.length; i++) sum += voicedRmsRing[i];
+          avgRms = Math.max(0.02, sum / voicedRmsRing.length);
+        }
 
-        const scale = hasText ? clamp(1 + (normVol / 100) * 0.28, 0.96, 1.32) : 1.0;
-        const weight = clamp(Math.round(500 + (normVol / 100) * 400), 500, 900);
-        const yOff = hasText ? clamp(-(normVol - 30) * 0.14, -10, 6) : 0;
+        const ratio = isManualBurst ? 1.85 : (rms / avgRms) * sensitivity;
+        const normRel = clamp((ratio - 0.65) * 62, 0, 100);
 
-        textEl.style.fontWeight = String(weight);
-        textEl.style.transform = `translate3d(0, ${yOff.toFixed(1)}px, 0) scale(${scale.toFixed(2)})`;
-        textEl.style.color = isBurst && themeMode === 'amber' ? '#f5a623' : '#ffffff';
+        if (isVoiced) {
+          // 有聲時依 4.5 字/秒推進游標，遇到長句自動加速收尾
+          const speedCps = charSpans.length > 18 ? 6.5 : 4.5;
+          cursorFloat = Math.min(charSpans.length - 1, cursorFloat + dtSec * speedCps);
+        }
 
-        // 60fps 條件閘門：僅在爆麥時開啟 SVG <feDisplacementMap> 與背後黑刺
-        if (isBurst) {
-          textEl.style.filter = 'url(#mats-yt-impulse)';
-          dispMapEl?.setAttribute('scale', String(Math.round(10 + burstIntensity * 22)));
-          if (spikeSvgEl) {
-            spikeSvgEl.style.opacity = '0.92';
-            spikeSvgEl.style.transform = `scale(${(0.6 + burstIntensity * 0.65).toFixed(2)})`;
+        const activeIdx = clamp(Math.floor(cursorFloat), 0, charSpans.length - 1);
+        const targetSpan = charSpans[activeIdx];
+        const isFocalPeak = (isManualBurst || ratio > 1.38) && peakCountInLine < 2;
+
+        if (targetSpan && !charLocked[activeIdx] && isVoiced) {
+          charLocked[activeIdx] = true;
+          const yOff = clamp(-(ratio - 1.0) * 14, -10, 6);
+          const scale = isFocalPeak ? clamp(1.18 + (normRel / 100) * 0.18, 1.15, 1.36) : clamp(0.95 + (normRel / 100) * 0.16, 0.94, 1.14);
+          const weight = isFocalPeak ? 900 : clamp(Math.round(500 + (normRel / 100) * 300), 500, 800);
+
+          targetSpan.style.fontWeight = String(weight);
+          targetSpan.style.transform = `translate3d(0, ${yOff.toFixed(1)}px, 0) scale(${scale.toFixed(2)})`;
+
+          if (isFocalPeak) {
+            peakCountInLine += 1;
+            targetSpan.style.color = themeMode === 'amber' ? '#f5a623' : '#ffffff';
+            // 決策 1A：繁體中文可讀的輕度焦點字撕裂（scale 4~8）
+            targetSpan.style.filter = 'url(#mats-yt-impulse)';
+            dispMapEl?.setAttribute('scale', String(isManualBurst ? 8 : 5));
+            if (spikeSvgEl) {
+              spikeSvgEl.style.opacity = '0.78';
+              spikeSvgEl.style.transform = 'scale(0.95)';
+            }
+          } else {
+            targetSpan.style.color = '#ffffff';
+            targetSpan.style.filter = 'none';
           }
-        } else {
-          textEl.style.filter = 'none';
-          dispMapEl?.setAttribute('scale', '0');
-          if (spikeSvgEl) {
-            spikeSvgEl.style.opacity = '0';
-          }
+        }
+
+        if (!isFocalPeak && !isManualBurst && spikeSvgEl) {
+          spikeSvgEl.style.opacity = '0';
         }
       }
       rafId = requestAnimationFrame(tick);
@@ -412,7 +495,7 @@
     resizeObserver = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect?.width || 800;
       if (textEl) {
-        const px = clamp(Math.round(w * 0.032), 16, 44);
+        const px = clamp(Math.round(w * 0.03), 16, 40);
         textEl.style.fontSize = `${px}px`;
       }
     });
@@ -435,7 +518,8 @@
 
   window.addEventListener('yt-navigate-finish', () => {
     currentCaptionText = '';
-    if (textEl) textEl.textContent = '';
+    voicedRmsRing.length = 0;
+    rebuildCharSpans('');
     window.setTimeout(initForPlayer, 450);
   });
 

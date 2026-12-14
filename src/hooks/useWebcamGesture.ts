@@ -8,6 +8,8 @@ interface UseWebcamGestureProps {
   enabled: boolean;
   /** 倒數或錄音進行中暫停手勢觸發，避免演戲揮手誤觸停止 */
   paused?: boolean;
+  /** 決策 4A：僅在選片頁開啟左右揮手切卡，其餘頁面只留舉手確認 */
+  allowSwipe?: boolean;
   onCommand: (cmd: WebcamGestureCommand) => void;
 }
 
@@ -27,6 +29,7 @@ export interface WristIndicator {
 export function useWebcamGesture({
   enabled,
   paused = false,
+  allowSwipe = true,
   onCommand,
 }: UseWebcamGestureProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -40,6 +43,8 @@ export function useWebcamGesture({
   onCommandRef.current = onCommand;
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const allowSwipeRef = useRef(allowSwipe);
+  allowSwipeRef.current = allowSwipe;
 
   const prevWristRef = useRef<{ x: number; t: number } | null>(null);
   const lastSwipeAtRef = useRef<number>(0);
@@ -167,9 +172,9 @@ export function useWebcamGesture({
                   holdStartAtRef.current = null;
                   setHoldProgress(0);
 
-                  // 2. 左右揮手切卡 (水平速度偵測，冷卻 900ms)
+                  // 2. 左右揮手切卡 (僅在 allowSwipe 為 true 時啟用，冷卻 900ms)
                   const prev = prevWristRef.current;
-                  if (prev) {
+                  if (allowSwipeRef.current && prev) {
                     const dtSec = Math.max(0.016, (now - prev.t) / 1000);
                     const vx = (mirroredX - prev.x) / dtSec; // 正值=往右揮, 負值=往左揮
                     if (now - lastSwipeAtRef.current > 900 && dtSec < 0.25) {

@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import type { AudioMetrics, MATSMetricsSummary } from '../types/speak';
 
 const BUFFER_CAPACITY = 900; // 15 秒 * 60 fps = 900 槽位
-const MIC_SOFTWARE_GAIN = 2.8; // 軟體麥克風增益，補償筆電數位麥克風被系統鎖在 50% 時訊號過小的問題
+const DEFAULT_MIC_GAIN = 2.8; // 預設軟體麥克風增益，補償筆電數位麥克風被系統鎖在 50% 時訊號過小的問題
 
 const MACRO_F0_WINDOW = 18; // 300ms @ 60fps 巨觀語調滑動平均窗 (MATS Pitfall 01 防護)
 
@@ -19,6 +19,8 @@ export interface UseAudioAnalyzerReturn {
   isCalibratingBaseline: boolean;
   baselineProfile: PersonalBaseline;
   noiseFloor: number;
+  micGainMultiplier: number;
+  setMicGainMultiplier: (nextGain: number) => void;
   recordedFrames: number;
   userAudioBlob: Blob | null;
   userAudioUrl: string | null;
@@ -216,6 +218,9 @@ export function useAudioAnalyzer(): UseAudioAnalyzerReturn {
     isCalibrated: false,
   });
   const [noiseFloor, setNoiseFloor] = useState(12);
+  const [micGainMultiplier, setMicGainMultiplierState] = useState<number>(DEFAULT_MIC_GAIN);
+  const micGainValRef = useRef<number>(DEFAULT_MIC_GAIN);
+  const isMutedRef = useRef<boolean>(false);
   const [recordedFrames, setRecordedFrames] = useState(0);
 
   // 原生 Web Audio PCM WAV 錄音緩衝與 URL (零 Vite AudioWorklet 路徑依賴，100% 跨瀏覽器可播)
@@ -290,10 +295,20 @@ export function useAudioAnalyzer(): UseAudioAnalyzerReturn {
 
   // 暫停/恢復輸入 (示範影片播放時靜音麥克風以防喇叭迴音自激，A/B 45 第 0 毫秒強制賦值)
   const muteInput = useCallback((mute: boolean) => {
+    isMutedRef.current = mute;
     if (micGainRef.current && audioCtxRef.current) {
       const now = audioCtxRef.current.currentTime;
       micGainRef.current.gain.cancelScheduledValues(now);
-      micGainRef.current.gain.setValueAtTime(mute ? 0 : MIC_SOFTWARE_GAIN, now);
+      micGainRef.current.gain.setValueAtTime(mute ? 0 : micGainValRef.current, now);
+    }
+  }, []);
+
+  const setMicGainMultiplier = useCallback((nextGain: number) => {
+    const clamped = Math.max(1.0, Math.min(12.0, Number(nextGain.toFixed(1))));
+    micGainValRef.current = clamped;
+    setMicGainMultiplierState(clamped);
+    if (micGainRef.current && audioCtxRef.current && !isMutedRef.current) {
+      micGainRef.current.gain.setTargetAtTime(clamped, audioCtxRef.current.currentTime, 0.02);
     }
   }, []);
 
@@ -405,8 +420,12 @@ export function useAudioAnalyzer(): UseAudioAnalyzerReturn {
 
           const ctx = audioCtxRef.current;
           const source = ctx.createMediaStreamSource(stream);
+          const highpass = ctx.createBiquadFilter();
+          highpass.type = 'highpass';
+          highpass.frequency.setValueAtTime(85, ctx.currentTime);
+
           const micGain = ctx.createGain();
-          micGain.gain.setValueAtTime(MIC_SOFTWARE_GAIN, ctx.currentTime);
+          micGain.gain.setValueAtTime(isMutedRef.current ? 0 : micGainValRef.current, ctx.currentTime);
           const compressor = ctx.createDynamicsCompressor();
           const analyser = ctx.createAnalyser();
 
@@ -419,7 +438,8 @@ export function useAudioAnalyzer(): UseAudioAnalyzerReturn {
           analyser.fftSize = 512;
           analyser.smoothingTimeConstant = 0.4;
 
-          source.connect(micGain);
+          source.connect(highpass);
+          highpass.connect(micGain);
           micGain.connect(compressor);
           compressor.connect(analyser);
 
@@ -591,7 +611,7 @@ export function useAudioAnalyzer(): UseAudioAnalyzerReturn {
       recordingStartAudioTimeRef.current = audioCtxRef.current.currentTime;
       if (micGainRef.current) {
         micGainRef.current.gain.cancelScheduledValues(audioCtxRef.current.currentTime);
-        micGainRef.current.gain.setValueAtTime(MIC_SOFTWARE_GAIN, audioCtxRef.current.currentTime);
+        micGainRef.current.gain.setValueAtTime(micGainValRef.current, audioCtxRef.current.currentTime);
       }
     }
     muteInput(false);
@@ -968,6 +988,8 @@ export function useAudioAnalyzer(): UseAudioAnalyzerReturn {
     isCalibratingBaseline,
     baselineProfile,
     noiseFloor,
+    micGainMultiplier,
+    setMicGainMultiplier,
     recordedFrames,
     userAudioBlob,
     userAudioUrl,

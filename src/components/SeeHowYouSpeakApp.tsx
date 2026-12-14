@@ -432,6 +432,8 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
     isCalibratingBaseline,
     baselineProfile,
     noiseFloor,
+    micGainMultiplier,
+    setMicGainMultiplier,
     userAudioUrl,
     getValidRecordings,
     startRecording,
@@ -458,7 +460,7 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
     ccMap,
     learningParam,
     setLearningParam,
-  } = useVoiceTuner();
+  } = useVoiceTuner({ onMicGainChange: setMicGainMultiplier });
 
   const audioMetricsRef = useRef<AudioMetrics>(audioMetrics);
   useEffect(() => {
@@ -983,14 +985,19 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
       }
 
       // 單段整片模式：00:00~imitateStartSec 播原音，抵達 imitateStartSec 靜音原片並觸發玩家 WAV
+      // 決策 3A：若未錄到有效人聲，自動以原片音軌進行即時調音試玩，讓安靜場合推 MIDI 也能聽見變聲
       if (t < imitationWindow.startSec) {
         vid.muted = false;
       } else {
         vid.muted = true;
-        if (!relayPlayedFlagsRef.current[0] && userAudioUrl && hasDetectedSpeech) {
+        const previewAudioSrc =
+          hasDetectedSpeech && userAudioUrl
+            ? userAudioUrl
+            : selectedScenario.videoPromptUrl || '';
+        if (!relayPlayedFlagsRef.current[0] && previewAudioSrc) {
           relayPlayedFlagsRef.current[0] = true;
           if (replayAudioRef.current) replayAudioRef.current.pause();
-          playTunedUrl(userAudioUrl, {
+          playTunedUrl(previewAudioSrc, {
             onPlay: () => setIsPlayingUserVoice(true),
             onEnded: () => {
               setIsPlayingUserVoice(false);
@@ -1005,7 +1012,14 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
       }
       return true;
     },
-    [selectedScenario.relaySegments, imitationWindow.startSec, userAudioUrl, hasDetectedSpeech, playTunedUrl]
+    [
+      selectedScenario.relaySegments,
+      selectedScenario.videoPromptUrl,
+      imitationWindow.startSec,
+      userAudioUrl,
+      hasDetectedSpeech,
+      playTunedUrl,
+    ]
   );
 
   // Step 3「3 看效果」與結算小卡：從 00:00 整段完整回放（前導播原音＋一般字幕，配音段播玩家聲音＋動態字幕）
@@ -1536,6 +1550,7 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
   const webcamGesture = useWebcamGesture({
     enabled: webcamGestureEnabled,
     paused: webcamGesturePaused,
+    allowSwipe: speakState === 'PROMPT_VIDEO',
     onCommand: handleWebcamGestureCommand,
   });
 
@@ -1660,6 +1675,24 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                 )}
               </button>
             )}
+
+            {/* 麥克風收音增益滑桿 (與 KORG nanoKONTROL2 第 8 軌 CC7/CC23 雙向同步) */}
+            <label
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/85 border border-black/15 shadow-xs font-iosevka text-[10px] text-black/80"
+              title="調整麥克風收音放大倍率（支援 nanoKONTROL2 第 8 軌推桿/旋鈕）"
+            >
+              <span>MIC×{micGainMultiplier.toFixed(1)}</span>
+              <input
+                type="range"
+                min="1"
+                max="12"
+                step="0.2"
+                value={micGainMultiplier}
+                onChange={(e) => setMicGainMultiplier(parseFloat(e.target.value))}
+                className="w-12 h-1 accent-black cursor-pointer"
+                aria-label="麥克風收音增益"
+              />
+            </label>
 
             <button
               onClick={() => unlockAudio()}
@@ -2189,7 +2222,11 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                             </div>
                             <div className="flex items-center justify-center">
                               <KineticTypography
-                                text={item.scenario.line}
+                                text={
+                                  item.scenario.isFreeTheater
+                                    ? '今天天氣真好！等一下…'
+                                    : item.scenario.line
+                                }
                                 audioMetrics={previewDemoMetrics}
                                 noiseFloor={12}
                                 variant="card"
