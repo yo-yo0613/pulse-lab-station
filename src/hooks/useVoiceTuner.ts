@@ -61,11 +61,38 @@ export function useVoiceTuner(options?: { onMicGainChange?: (gain: number) => vo
   const [midiDeviceName, setMidiDeviceName] = useState<string>('');
   const [lastMidiCc, setLastMidiCc] = useState<{ cc: number; value: number } | null>(null);
   const [learningParam, setLearningParam] = useState<TuneParamKey | null>(null);
-  const [ccMap, setCcMap] = useState<MidiCcMap>({
-    pitchSemitones: null,
-    speedRate: null,
-    echoAmount: null,
+const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
+
+  const [ccMap, setCcMap] = useState<MidiCcMap>(() => {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(MIDI_CC_STORAGE_KEY) : null;
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<MidiCcMap>;
+        return {
+          pitchSemitones: typeof parsed.pitchSemitones === 'number' ? parsed.pitchSemitones : null,
+          speedRate: typeof parsed.speedRate === 'number' ? parsed.speedRate : null,
+          echoAmount: typeof parsed.echoAmount === 'number' ? parsed.echoAmount : null,
+        };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {
+      pitchSemitones: null,
+      speedRate: null,
+      echoAmount: null,
+    };
   });
+
+  useEffect(() => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(MIDI_CC_STORAGE_KEY, JSON.stringify(ccMap));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [ccMap]);
 
   const tuneRef = useRef<VoiceTuneParams>(voiceTune);
   tuneRef.current = voiceTune;

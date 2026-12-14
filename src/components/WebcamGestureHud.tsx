@@ -30,7 +30,7 @@ export const WebcamGestureHud: React.FC<WebcamGestureHudProps> = ({
   const ringOffset = ringCirc * (1 - holdProgress);
 
   return (
-    <div className="fixed bottom-3 right-3 z-40 flex flex-col items-end gap-2 pointer-events-auto">
+    <div className="fixed bottom-3 left-3 z-40 flex flex-col items-start gap-2 pointer-events-auto">
       {enabled && (
         <div className="w-[164px] rounded-2xl bg-neutral-950/92 text-white border border-white/15 shadow-xl overflow-hidden backdrop-blur-md">
           <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-white/10">

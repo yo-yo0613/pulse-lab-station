@@ -136,6 +136,7 @@
       }
       .ch {
         display: inline-block;
+        margin: 0 1.5px;
         transform-origin: center center;
         will-change: transform, font-weight, color, filter;
         transition: transform 90ms ease-out, color 100ms ease;
@@ -427,7 +428,7 @@
         if (targetSpan && !charLocked[activeIdx] && isVoiced) {
           charLocked[activeIdx] = true;
           const yOff = clamp(-(ratio - 1.0) * 14, -10, 6);
-          const scale = isFocalPeak ? clamp(1.18 + (normRel / 100) * 0.18, 1.15, 1.36) : clamp(0.95 + (normRel / 100) * 0.16, 0.94, 1.14);
+          const scale = isFocalPeak ? clamp(1.12 + (normRel / 100) * 0.12, 1.12, 1.24) : clamp(0.95 + (normRel / 100) * 0.14, 0.94, 1.1);
           const weight = isFocalPeak ? 900 : clamp(Math.round(500 + (normRel / 100) * 300), 500, 800);
 
           targetSpan.style.fontWeight = String(weight);
