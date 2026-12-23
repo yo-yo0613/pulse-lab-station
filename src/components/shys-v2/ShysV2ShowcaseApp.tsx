@@ -160,6 +160,11 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
   const [faderSmooth, setFaderSmooth] = useState(Math.round(DEFAULT_PLAN.coh.smooth * 100));
   const [micEnabled, setMicEnabled] = useState(false);
   const [phaseTick, setPhaseTick] = useState(0);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  );
   const [replayPulse, setReplayPulse] = useState(0);
 
   const rafRef = useRef<number | null>(null);
@@ -184,11 +189,13 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
 
   // 輕量動畫相位驅動（respects prefers-reduced-motion）
   useEffect(() => {
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReduced) return;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = () => setPrefersReducedMotion(mq.matches);
+    mq.addEventListener?.('change', onChange);
+    if (mq.matches) {
+      return () => mq.removeEventListener?.('change', onChange);
+    }
 
     const start = performance.now();
     let lastEmit = start;
@@ -201,6 +208,7 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
     };
     rafRef.current = requestAnimationFrame(tick);
     return () => {
+      mq.removeEventListener?.('change', onChange);
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
   }, []);
@@ -315,18 +323,24 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
     holdSec = 1.4,
     darkBg = true
   ) => {
+    // 若系統開啟「減少動態效果」，直接完整清晰顯示整句，絕不變黑畫面
+    if (prefersReducedMotion) {
+      return renderStyledChars(styles, darkBg);
+    }
+
     const total = Math.max(1, styles.length);
     const cycleSec = total * stepSec + holdSec + 0.3;
-    const t = phaseTick % cycleSec;
+    // 起始相位往前推 0.6s，確保一進頁面就能看到文字，不會出現全黑空窗
+    const t = (phaseTick + 0.6) % cycleSec;
     const isResetting = t > total * stepSec + holdSec;
 
     return styles.map((s, idx) => {
       const charStart = idx * stepSec;
       const shown = t >= charStart && !isResetting;
-      const progress = shown ? Math.min(1, (t - charStart) / 0.18) : 0;
+      const progress = shown ? Math.min(1, Math.max(0.25, (t - charStart) / 0.18)) : 0;
       const eased = 1 - Math.pow(1 - progress, 3);
-      const slideY = (1 - eased) * 14;
-      const popScale = 0.86 + eased * 0.14;
+      const slideY = (1 - eased) * 12;
+      const popScale = 0.88 + eased * 0.12;
 
       return (
         <span
@@ -341,7 +355,7 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
             transform: `translate3d(${s.translateXPx * 0.35}px, ${(s.translateYPx + slideY).toFixed(1)}px, 0) scale(${(s.scaleX * popScale).toFixed(2)}, ${(s.scaleY * popScale).toFixed(2)})`,
             letterSpacing: `${s.letterSpacingPx}px`,
             filter: s.blurPx > 0.05 && shown ? `blur(${s.blurPx}px)` : undefined,
-            opacity: shown ? Number((s.opacity * eased).toFixed(2)) : 0,
+            opacity: shown ? Number((s.opacity * eased).toFixed(2)) : 0.08,
             textShadow:
               darkBg && s.isHighlight && shown ? '0 0 18px rgba(255,255,255,0.45)' : undefined,
             color: darkBg ? '#FFFFFF' : '#0A0A0A',
