@@ -327,7 +327,7 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
           filter: s.blurPx > 0.05 ? `blur(${s.blurPx}px)` : undefined,
           opacity: s.opacity,
           textShadow: s.textShadow !== 'none' ? s.textShadow : undefined,
-          color: darkBg ? (s.isHighlight ? '#F5A623' : '#FFFFFF') : '#0A0A0A',
+          color: darkBg ? '#FFFFFF' : '#0A0A0A',
         }}
       >
         {s.char === ' ' ? '\u00A0' : s.char}
@@ -447,14 +447,14 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
 
       {/* P1 Hero 滿版情境示範區 + 超大黑白 Toggle 開關 */}
       <section className="relative w-full min-h-[78vh] bg-[#0B0D10] text-white flex flex-col items-center justify-between px-5 sm:px-10 py-14 overflow-hidden">
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_35%,rgba(245,166,35,0.12),transparent_60%)] pointer-events-none" />
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_35%,rgba(255,255,255,0.08),transparent_60%)] pointer-events-none" />
         <div className="relative z-10 w-full max-w-5xl flex items-center justify-between text-[11px] tracking-[0.2em] uppercase text-white/50">
           <span>SEE HOW YOU SPEAK // V2</span>
           <span>PODCAST · YOUTUBE · LIVE DEMO</span>
         </div>
 
         <div className="relative z-10 w-full max-w-5xl text-center my-10">
-          <p className="text-xs uppercase tracking-[0.28em] text-[#F5A623] mb-4">
+          <p className="text-xs uppercase tracking-[0.28em] text-white/75 mb-4">
             {heroDynamicOn ? '動態情緒字幕 ON · SHYS 參數方案 v1' : '一般平淡字幕 OFF'}
           </p>
           <div className="min-h-[120px] flex flex-wrap items-center justify-center leading-tight px-2">

@@ -7,7 +7,7 @@
 
   let audioCtx = null;
   let matsEnabled = true;
-  let themeMode = 'amber'; // 'amber' | 'mono'
+  let themeMode = 'mono'; // 'mono' | 'amber'
   let sensitivity = 1.0; // 0.6 .. 1.8
   let manualBurstUntil = 0;
 
@@ -183,12 +183,12 @@
         color: #ffffff;
       }
       .capsule button.active {
-        background: #f5a623;
+        background: #ffffff;
         color: #111111;
       }
       .capsule input[type="range"] {
         width: 52px;
-        accent-color: #f5a623;
+        accent-color: #ffffff;
         cursor: pointer;
       }
     `;
@@ -436,7 +436,7 @@
               lastBurstTargetSpan.style.filter = 'none';
             }
             lastBurstTargetSpan = targetSpan;
-            targetSpan.style.color = themeMode === 'amber' ? '#f5a623' : '#ffffff';
+            targetSpan.style.color = '#ffffff';
           } else {
             targetSpan.style.color = '#ffffff';
             targetSpan.style.filter = 'none';

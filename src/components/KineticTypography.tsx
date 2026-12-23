@@ -87,7 +87,7 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
     : isMonochrome
     ? 'rgba(0, 0, 0, 0.42)'
     : 'rgba(255, 255, 255, 0.58)';
-  const ktvAccentInk = darkSurface ? '#F5A623' : '#111111';
+  const ktvAccentInk = darkSurface ? '#FFFFFF' : '#111111';
 
   // 將文字拆分為字元陣列 (逐字元 GPU 幾何延展)
   const chars = useMemo(() => Array.from(text), [text]);
@@ -611,7 +611,7 @@ export const KineticTypography: React.FC<KineticTypographyProps> = ({
         <polygon
           points={comicSpikePoints}
           fill={darkSurface ? 'rgba(245, 166, 35, 0.28)' : 'rgba(17, 17, 17, 0.14)'}
-          stroke={darkSurface ? '#F5A623' : '#111111'}
+          stroke={darkSurface ? '#FFFFFF' : '#111111'}
           strokeWidth={isPeakShatter ? 1.4 : 0}
         />
       </svg>

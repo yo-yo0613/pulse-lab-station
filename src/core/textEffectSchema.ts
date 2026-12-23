@@ -56,7 +56,7 @@ export const DEFAULT_TEXT_EFFECT_PRESET: TextEffectPreset = {
   intensity: 0.75,
   maxScale: 1.24,
   displacementScale: 6,
-  accentColor: '#F5A623',
+  accentColor: '#FFFFFF',
 };
 
 function clampFinite(val: unknown, fallback: number, min: number, max: number): number {
