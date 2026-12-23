@@ -1,0 +1,85 @@
+name: SHYS Quality Gate CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      soak_minutes:
+        description: 'Optional soak test duration in minutes (0 = fast stress test)'
+        required: false
+        default: '0'
+        type: string
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint (Oxlint)
+        run: npm run lint
+
+      - name: Type Check (TypeScript)
+        run: npm run typecheck
+
+      - name: Format Check (Prettier scoped)
+        run: npm run format:check
+
+      - name: Unit, Integration & Regression Tests with Coverage
+        run: npm run test:coverage
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: E2E Tests (Playwright)
+        run: npm run test:e2e
+
+      - name: Security Audit (non-blocking report)
+        run: npm run security:audit || true
+
+      - name: Upload coverage & Playwright artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shys-qa-artifacts
+          path: |
+            coverage/
+            playwright-report/
+            test-results/
+          retention-days: 14
+
+  stress-soak:
+    if: github.event_name == 'workflow_dispatch'
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Run Stress & Performance Baseline
+        env:
+          SOAK_MINUTES: ${{ inputs.soak_minutes || '0' }}
+        run: |
+          npm run test:stress
+          npm run test:performance

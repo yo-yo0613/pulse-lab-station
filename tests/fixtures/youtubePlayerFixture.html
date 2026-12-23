@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <title>SHYS Local YouTube Fixture</title>
+    <style>
+      body {
+        margin: 0;
+        background: #0f0f0f;
+        color: #fff;
+        font-family: 'Noto Sans TC', sans-serif;
+      }
+      .html5-video-player {
+        position: relative;
+        width: 960px;
+        height: 540px;
+        background: #000;
+        overflow: hidden;
+        margin: 24px auto;
+      }
+      video.html5-main-video {
+        width: 100%;
+        height: 100%;
+        background: #1a1a1a;
+      }
+      .ytp-caption-window-container {
+        position: absolute;
+        bottom: 60px;
+        left: 0;
+        right: 0;
+        text-align: center;
+      }
+      .ytp-caption-segment {
+        background: rgba(0, 0, 0, 0.75);
+        color: #fff;
+        padding: 4px 10px;
+        font-size: 22px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="movie_player" class="html5-video-player">
+      <video class="html5-main-video" muted playsinline></video>
+      <div class="ytp-caption-window-container">
+        <span class="ytp-caption-segment" id="fixture-caption">我真的不想再聽一遍了！</span>
+      </div>
+    </div>
+    <script>
+      window.__shysFixture = {
+        setCaption(text) {
+          const el = document.getElementById('fixture-caption');
+          if (el) el.textContent = text;
+        },
+        setAdShowing(isAd) {
+          const player = document.getElementById('movie_player');
+          if (player) player.classList.toggle('ad-showing', Boolean(isAd));
+        },
+        triggerNavigate() {
+          window.dispatchEvent(new CustomEvent('yt-navigate-finish'));
+        },
+      };
+    </script>
+  </body>
+</html>

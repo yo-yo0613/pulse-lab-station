@@ -474,6 +474,18 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
 
   const animFrameIdRef = useRef<number | null>(null);
   const countdownTimersRef = useRef<number[]>([]);
+  const calibTimersRef = useRef<number[]>([]);
+
+  const clearCalibTimers = useCallback(() => {
+    calibTimersRef.current.forEach((t) => window.clearTimeout(t));
+    calibTimersRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearCalibTimers();
+    };
+  }, [clearCalibTimers]);
 
   // 當前情境的模仿段時間窗與逐字時間碼
   const imitationWindow = useMemo(
@@ -1923,7 +1935,9 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
 
             {/* 底部發光白暈圓膠囊 START. 按鈕：點擊後進入 2 秒黑屏個人校準再進選片 */}
             <motion.button
+              data-testid="landing-start-btn"
               onClick={async () => {
+                clearCalibTimers();
                 if (bgmAudioRef.current) {
                   bgmAudioRef.current.pause();
                   bgmAudioRef.current.currentTime = 0;
@@ -1933,11 +1947,13 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                 calibratePersonalBaseline();
                 setLandingCalibSec(2);
                 setIsLandingCalibrating(true);
-                window.setTimeout(() => setLandingCalibSec(1), 1000);
-                window.setTimeout(() => {
+                const t1 = window.setTimeout(() => setLandingCalibSec(1), 1000);
+                const t2 = window.setTimeout(() => {
+                  clearCalibTimers();
                   setIsLandingCalibrating(false);
                   setSpeakState('PROMPT_VIDEO');
                 }, 2100);
+                calibTimersRef.current = [t1, t2];
               }}
               whileHover={{ scale: 1.06 }}
               whileTap={{ scale: 0.96 }}
@@ -1972,7 +1988,9 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
                     用你平常說話的音量與音高即可，系統將自動為你對齊動態字幕基準
                   </p>
                   <button
+                    data-testid="calib-skip-btn"
                     onClick={() => {
+                      clearCalibTimers();
                       setIsLandingCalibrating(false);
                       setSpeakState('PROMPT_VIDEO');
                     }}

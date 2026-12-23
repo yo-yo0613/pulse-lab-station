@@ -12,6 +12,9 @@ dist
 dist-ssr
 *.local
 scratch/
+coverage/
+playwright-report/
+test-results/
 
 # Editor directories and files
 .vscode/*

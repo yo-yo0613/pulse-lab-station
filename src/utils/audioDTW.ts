@@ -4,9 +4,9 @@
  */
 
 export interface DTWComparisonResult {
-  overallScore: number;     // 0 ~ 100 綜合相似度
-  volumeScore: number;      // 音量波形相似度 (0 ~ 100)
-  pitchScore: number;       // 音調走勢相似度 (0 ~ 100)
+  overallScore: number; // 0 ~ 100 綜合相似度
+  volumeScore: number; // 音量波形相似度 (0 ~ 100)
+  pitchScore: number; // 音調走勢相似度 (0 ~ 100)
   rank: 'SSS' | 'SS' | 'S' | 'A';
   rankTitle: string;
   comment: string;
@@ -17,7 +17,16 @@ export interface DTWComparisonResult {
  * 簡易一維序列降採樣 / 內插至目標長度
  */
 function resampleArray(source: Float32Array | number[], targetLen: number): number[] {
-  if (source.length === 0) return new Array(targetLen).fill(0);
+  if (targetLen <= 0) return [];
+  if (!source || source.length === 0) return new Array(targetLen).fill(0);
+  if (targetLen === 1) {
+    const first = Number.isFinite(source[0]) ? source[0] : 0;
+    return [first];
+  }
+  if (source.length === 1) {
+    const first = Number.isFinite(source[0]) ? source[0] : 0;
+    return new Array(targetLen).fill(first);
+  }
   if (source.length === targetLen) return Array.from(source);
 
   const result: number[] = new Array(targetLen);
@@ -28,7 +37,9 @@ function resampleArray(source: Float32Array | number[], targetLen: number): numb
     const lower = Math.floor(srcIdx);
     const upper = Math.min(source.length - 1, Math.ceil(srcIdx));
     const weight = srcIdx - lower;
-    result[i] = source[lower] * (1 - weight) + source[upper] * weight;
+    const lo = Number.isFinite(source[lower]) ? source[lower] : 0;
+    const hi = Number.isFinite(source[upper]) ? source[upper] : 0;
+    result[i] = lo * (1 - weight) + hi * weight;
   }
   return result;
 }
@@ -42,19 +53,19 @@ function computeDTWDistance(seqA: number[], seqB: number[]): number {
   if (n === 0 || m === 0) return 100;
 
   // 建立動態規劃矩陣
-  const dtw: number[][] = Array.from({ length: n + 1 }, () =>
-    new Array(m + 1).fill(Infinity)
-  );
+  const dtw: number[][] = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(Infinity));
   dtw[0][0] = 0;
 
   for (let i = 1; i <= n; i++) {
     for (let j = 1; j <= m; j++) {
       const cost = Math.abs(seqA[i - 1] - seqB[j - 1]);
-      dtw[i][j] = cost + Math.min(
-        dtw[i - 1][j],     // 插入
-        dtw[i][j - 1],     // 刪除
-        dtw[i - 1][j - 1]  // 匹配
-      );
+      dtw[i][j] =
+        cost +
+        Math.min(
+          dtw[i - 1][j], // 插入
+          dtw[i][j - 1], // 刪除
+          dtw[i - 1][j - 1] // 匹配
+        );
     }
   }
 
@@ -72,7 +83,7 @@ export function compareVoiceDTW(
   refVolumeCurve: number[],
   refPitchCurve: number[]
 ): DTWComparisonResult {
-  // 0. 空陣列與極短錄音前置防禦 (未偵測到有效人聲一律給 0%，杜絕假保底分)
+  // 0. 空陣列、極短錄音與非有限數值前置防禦 (未偵測到有效人聲一律給 0%，杜絕假保底分)
   if (!userVolume || userVolume.length < 15) {
     return {
       overallScore: 0,
@@ -85,12 +96,59 @@ export function compareVoiceDTW(
     };
   }
 
+  // 清洗 NaN / Infinity 並檢測是否有真實人聲能量（杜絕全 0 靜音陣列算出 ~37% 假分）
+  let validVoicedFrames = 0;
+  let peakVolume = 0;
+  const cleanUserVolume: number[] = new Array(userVolume.length);
+  const cleanUserPitch: number[] = new Array(userVolume.length);
+  for (let i = 0; i < userVolume.length; i++) {
+    const rawV = userVolume[i];
+    const v = Number.isFinite(rawV) ? Math.max(0, Math.min(100, rawV)) : 0;
+    const rawP = userPitch && i < userPitch.length ? userPitch[i] : 0;
+    const p = Number.isFinite(rawP) ? Math.max(0, Math.min(1, rawP)) : 0;
+    cleanUserVolume[i] = v;
+    cleanUserPitch[i] = p;
+    if (v > peakVolume) peakVolume = v;
+    if (v >= 8) validVoicedFrames += 1;
+  }
+
+  const voicedRatio = validVoicedFrames / userVolume.length;
+  if (peakVolume < 10 || voicedRatio < 0.08) {
+    return {
+      overallScore: 0,
+      volumeScore: 0,
+      pitchScore: 0,
+      rank: 'A',
+      rankTitle: '靜音潛行者',
+      comment: '未偵測到有效人聲，請靠近麥克風大聲模仿並再試一次！',
+      alignedPathLength: 0,
+    };
+  }
+
+  const cleanRefVol = (refVolumeCurve || []).map((v) =>
+    Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0
+  );
+  const cleanRefPitch = (refPitchCurve || []).map((p) =>
+    Number.isFinite(p) ? Math.max(0, Math.min(1, p)) : 0
+  );
+  if (cleanRefVol.length === 0 || cleanRefPitch.length === 0) {
+    return {
+      overallScore: 0,
+      volumeScore: 0,
+      pitchScore: 0,
+      rank: 'A',
+      rankTitle: '靜音潛行者',
+      comment: '缺少參考聲波曲線，無法計算相似度。',
+      alignedPathLength: 0,
+    };
+  }
+
   // 1. 將兩組序列統一樣本長度至 64 點進行特徵比較
   const SAMPLE_POINTS = 64;
-  const userVolNorm = resampleArray(userVolume, SAMPLE_POINTS);
-  const userPitchNorm = resampleArray(userPitch, SAMPLE_POINTS);
-  const refVolNorm = resampleArray(refVolumeCurve, SAMPLE_POINTS);
-  const refPitchNorm = resampleArray(refPitchCurve, SAMPLE_POINTS);
+  const userVolNorm = resampleArray(cleanUserVolume, SAMPLE_POINTS);
+  const userPitchNorm = resampleArray(cleanUserPitch, SAMPLE_POINTS);
+  const refVolNorm = resampleArray(cleanRefVol, SAMPLE_POINTS);
+  const refPitchNorm = resampleArray(cleanRefPitch, SAMPLE_POINTS);
 
   // 2. 計算音量與音高 DTW 距離
   const volDist = computeDTWDistance(userVolNorm, refVolNorm); // 0 ~ 100

@@ -11,15 +11,23 @@
   let sensitivity = 1.0; // 0.6 .. 1.8
   let manualBurstUntil = 0;
 
+  const Core = globalThis.MatsCaptionCore;
+  if (!Core) {
+    console.warn('[SHYS-YT] MatsCaptionCore failed to load; aborting overlay init.');
+    return;
+  }
+  const selfNormalizer = Core.createSelfNormalizer(240);
+  let spikeTriggeredAtMs = null;
+  let lastBurstTargetSpan = null;
+  let activeBurstScale = 5;
+  const SPIKE_TIMING = { attackMs: 70, holdMs: 200, releaseMs: 240 };
+
   let currentCaptionText = '';
   let charSpans = [];
   let charLocked = [];
   let cursorFloat = 0;
   let lastTickMs = performance.now();
 
-  // 僅採樣有聲幀的 4 秒滑動自行標準化緩衝區（隱性問題 02 & 05）
-  const voicedRmsRing = [];
-  const MAX_VOICED_SAMPLES = 240; // ~4s @ 60fps
   let peakCountInLine = 0;
 
   let playerEl = null;
@@ -250,7 +258,7 @@
     togglePillEl.className = 'active';
     togglePillEl.addEventListener('click', () => {
       matsEnabled = !matsEnabled;
-      chrome.storage?.local?.set({ matsEnabled });
+      globalThis.chrome?.storage?.local?.set({ matsEnabled });
       syncEnabledClass();
     });
 
@@ -344,12 +352,10 @@
       .join(' ')
       .trim();
 
-    if (!joined || joined === currentCaptionText) return;
-
-    // 若只是自動字幕往後追加新字，保留既有定格狀態並快速追上游標
-    if (currentCaptionText && joined.startsWith(currentCaptionText) && joined.length <= 28) {
-      const extraChars = Array.from(joined.slice(currentCaptionText.length));
-      extraChars.forEach((ch) => {
+    const diff = Core.diffCaptionUpdate(currentCaptionText, joined, 28);
+    if (diff.kind === 'noop') return;
+    if (diff.kind === 'append') {
+      Array.from(diff.appended).forEach((ch) => {
         const span = document.createElement('span');
         span.className = 'ch';
         span.textContent = ch === ' ' ? '\u00A0' : ch;
@@ -357,12 +363,12 @@
         charSpans.push(span);
         charLocked.push(false);
       });
-      currentCaptionText = joined;
+      currentCaptionText = diff.text;
       return;
     }
 
-    currentCaptionText = joined;
-    rebuildCharSpans(joined);
+    currentCaptionText = diff.text;
+    rebuildCharSpans(diff.text);
   }
 
   function startRenderLoop() {
@@ -376,7 +382,8 @@
 
       const isAd = Boolean(playerEl && playerEl.classList.contains('ad-showing'));
       if (isAd) {
-        voicedRmsRing.length = 0;
+        selfNormalizer.reset();
+        spikeTriggeredAtMs = null;
         if (stageEl) stageEl.style.opacity = '0';
         rafId = requestAnimationFrame(tick);
         return;
@@ -399,24 +406,14 @@
         }
 
         const isVoiced = rms > 0.015 || isManualBurst;
-        if (rms > 0.015) {
-          voicedRmsRing.push(rms);
-          if (voicedRmsRing.length > MAX_VOICED_SAMPLES) voicedRmsRing.shift();
-        }
+        selfNormalizer.push(rms);
 
         // 自行標準化：只跟講者過去 4 秒有聲平均比
-        let avgRms = 0.06;
-        if (voicedRmsRing.length >= 15) {
-          let sum = 0;
-          for (let i = 0; i < voicedRmsRing.length; i++) sum += voicedRmsRing[i];
-          avgRms = Math.max(0.02, sum / voicedRmsRing.length);
-        }
-
+        const avgRms = selfNormalizer.getAverage();
         const ratio = isManualBurst ? 1.85 : (rms / avgRms) * sensitivity;
         const normRel = clamp((ratio - 0.65) * 62, 0, 100);
 
         if (isVoiced) {
-          // 有聲時依 4.5 字/秒推進游標，遇到長句自動加速收尾
           const speedCps = charSpans.length > 18 ? 6.5 : 4.5;
           cursorFloat = Math.min(charSpans.length - 1, cursorFloat + dtSec * speedCps);
         }
@@ -427,31 +424,46 @@
 
         if (targetSpan && !charLocked[activeIdx] && isVoiced) {
           charLocked[activeIdx] = true;
-          const yOff = clamp(-(ratio - 1.0) * 14, -10, 6);
-          const scale = isFocalPeak ? clamp(1.12 + (normRel / 100) * 0.12, 1.12, 1.24) : clamp(0.95 + (normRel / 100) * 0.14, 0.94, 1.1);
-          const weight = isFocalPeak ? 900 : clamp(Math.round(500 + (normRel / 100) * 300), 500, 800);
-
-          targetSpan.style.fontWeight = String(weight);
-          targetSpan.style.transform = `translate3d(0, ${yOff.toFixed(1)}px, 0) scale(${scale.toFixed(2)})`;
+          const styleParams = Core.computeCharStyle(ratio, normRel, isFocalPeak);
+          targetSpan.style.fontWeight = String(styleParams.weight);
+          targetSpan.style.transform = `translate3d(0, ${styleParams.yOff.toFixed(1)}px, 0) scale(${styleParams.scale.toFixed(2)})`;
 
           if (isFocalPeak) {
             peakCountInLine += 1;
-            targetSpan.style.color = themeMode === 'amber' ? '#f5a623' : '#ffffff';
-            // 決策 1A：繁體中文可讀的輕度焦點字撕裂（scale 4~8）
-            targetSpan.style.filter = 'url(#mats-yt-impulse)';
-            dispMapEl?.setAttribute('scale', String(isManualBurst ? 8 : 5));
-            if (spikeSvgEl) {
-              spikeSvgEl.style.opacity = '0.78';
-              spikeSvgEl.style.transform = 'scale(0.95)';
+            spikeTriggeredAtMs = now;
+            activeBurstScale = isManualBurst ? 8 : 5;
+            if (lastBurstTargetSpan && lastBurstTargetSpan !== targetSpan && lastBurstTargetSpan.isConnected) {
+              lastBurstTargetSpan.style.filter = 'none';
             }
+            lastBurstTargetSpan = targetSpan;
+            targetSpan.style.color = themeMode === 'amber' ? '#f5a623' : '#ffffff';
           } else {
             targetSpan.style.color = '#ffffff';
             targetSpan.style.filter = 'none';
           }
         }
 
-        if (!isFocalPeak && !isManualBurst && spikeSvgEl) {
-          spikeSvgEl.style.opacity = '0';
+        // 完整 ADSR 生命週期（Attack -> Hold -> Release），絕不因單幀音量回落截斷特效
+        const env = Core.evaluateSpikeEnvelope(spikeTriggeredAtMs, now, SPIKE_TIMING);
+        if (env.active) {
+          dispMapEl?.setAttribute('scale', String(Math.round(activeBurstScale * env.amplitude)));
+          if (lastBurstTargetSpan && lastBurstTargetSpan.isConnected) {
+            lastBurstTargetSpan.style.filter = 'url(#mats-yt-impulse)';
+          }
+          if (spikeSvgEl) {
+            spikeSvgEl.style.opacity = String((0.8 * env.amplitude).toFixed(2));
+            spikeSvgEl.style.transform = `scale(${(0.75 + 0.25 * env.amplitude).toFixed(2)})`;
+          }
+        } else {
+          spikeTriggeredAtMs = null;
+          dispMapEl?.setAttribute('scale', '0');
+          if (lastBurstTargetSpan && lastBurstTargetSpan.isConnected) {
+            lastBurstTargetSpan.style.filter = 'none';
+            lastBurstTargetSpan = null;
+          }
+          if (spikeSvgEl) {
+            spikeSvgEl.style.opacity = '0';
+          }
         }
       }
       rafId = requestAnimationFrame(tick);
@@ -459,6 +471,8 @@
 
     rafId = requestAnimationFrame(tick);
   }
+
+  const attachedVideos = new WeakSet();
 
   function initForPlayer() {
     const player = document.querySelector('.html5-video-player');
@@ -470,13 +484,16 @@
     ensureHeadFontStyle();
     mountOverlay(player);
 
-    video.addEventListener(
-      'play',
-      () => {
-        ensureAudioConnected(video);
-      },
-      { passive: true }
-    );
+    if (!attachedVideos.has(video)) {
+      attachedVideos.add(video);
+      video.addEventListener(
+        'play',
+        () => {
+          ensureAudioConnected(video);
+        },
+        { passive: true }
+      );
+    }
 
     if (!video.paused) {
       ensureAudioConnected(video);
@@ -505,12 +522,12 @@
     startRenderLoop();
   }
 
-  chrome.storage?.local?.get({ matsEnabled: true }, (res) => {
+  globalThis.chrome?.storage?.local?.get({ matsEnabled: true }, (res) => {
     matsEnabled = Boolean(res.matsEnabled);
     syncEnabledClass();
   });
 
-  chrome.storage?.onChanged?.addListener((changes) => {
+  globalThis.chrome?.storage?.onChanged?.addListener((changes) => {
     if (changes.matsEnabled) {
       matsEnabled = Boolean(changes.matsEnabled.newValue);
       syncEnabledClass();
@@ -519,7 +536,9 @@
 
   window.addEventListener('yt-navigate-finish', () => {
     currentCaptionText = '';
-    voicedRmsRing.length = 0;
+    selfNormalizer.reset();
+    spikeTriggeredAtMs = null;
+    lastBurstTargetSpan = null;
     rebuildCharSpans('');
     window.setTimeout(initForPlayer, 450);
   });

@@ -1,0 +1,38 @@
+{
+  "validPresets": [
+    {
+      "id": "burst-amber",
+      "label": "爆麥放射",
+      "type": "crystalBurst",
+      "threshold": 68,
+      "attackMs": 70,
+      "holdMs": 220,
+      "releaseMs": 260,
+      "intensity": 0.8,
+      "maxScale": 1.24,
+      "displacementScale": 6,
+      "accentColor": "#F5A623"
+    },
+    {
+      "id": "pitch-wave",
+      "label": "語調起伏",
+      "type": "pitchCurve",
+      "threshold": 30,
+      "attackMs": 50,
+      "holdMs": 150,
+      "releaseMs": 200,
+      "intensity": 0.6,
+      "maxScale": 1.18,
+      "displacementScale": 0,
+      "accentColor": "#FFFFFF"
+    }
+  ],
+  "invalidPresets": [
+    "",
+    "{not-valid-json",
+    "[]",
+    { "id": "", "label": "Missing ID", "type": "scale" },
+    { "id": "bad-type", "label": "Bad Type", "type": "laserBeam" },
+    { "id": "bad-attack", "label": "Negative Attack", "type": "shake", "attackMs": -50 }
+  ]
+}

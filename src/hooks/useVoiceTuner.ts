@@ -114,13 +114,29 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
   const ccMapRef = useRef<MidiCcMap>(ccMap);
   ccMapRef.current = ccMap;
 
-  // Web Audio 節點快取與當前播放參照
+  // Web Audio 節點快取（含 LRU 上限防 2 小時展演記憶體洩漏）與當前播放參照
+  const MAX_BUFFER_CACHE = 6;
   const audioCtxRef = useRef<AudioContext | null>(null);
   const bufferCacheRef = useRef<Map<string, AudioBuffer>>(new Map());
   const activeSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const activeWetGainRef = useRef<GainNode | null>(null);
   const activeDryGainRef = useRef<GainNode | null>(null);
+  const activeGraphNodesRef = useRef<AudioNode[]>([]);
   const playTokenRef = useRef<number>(0);
+
+  const disconnectActiveGraph = useCallback(() => {
+    const nodes = activeGraphNodesRef.current;
+    activeGraphNodesRef.current = [];
+    for (let i = 0; i < nodes.length; i++) {
+      try {
+        nodes[i].disconnect();
+      } catch {
+        // 已斷開
+      }
+    }
+    activeWetGainRef.current = null;
+    activeDryGainRef.current = null;
+  }, []);
 
   const getAudioContext = useCallback((): AudioContext | null => {
     if (typeof window === 'undefined') return null;
@@ -175,9 +191,8 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
       }
       activeSourceRef.current = null;
     }
-    activeWetGainRef.current = null;
-    activeDryGainRef.current = null;
-  }, []);
+    disconnectActiveGraph();
+  }, [disconnectActiveGraph]);
 
   const playTunedUrl = useCallback(
     async (
@@ -196,11 +211,23 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
 
       try {
         let buffer = bufferCacheRef.current.get(url);
-        if (!buffer) {
+        if (buffer) {
+          // LRU refresh: move key to end
+          bufferCacheRef.current.delete(url);
+          bufferCacheRef.current.set(url, buffer);
+        } else {
           const resp = await fetch(url);
           const arr = await resp.arrayBuffer();
           buffer = await ctx.decodeAudioData(arr);
           bufferCacheRef.current.set(url, buffer);
+          while (bufferCacheRef.current.size > MAX_BUFFER_CACHE) {
+            const oldestKey = bufferCacheRef.current.keys().next().value;
+            if (oldestKey !== undefined) {
+              bufferCacheRef.current.delete(oldestKey);
+            } else {
+              break;
+            }
+          }
         }
         if (token !== playTokenRef.current) return;
 
@@ -238,10 +265,12 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
         activeSourceRef.current = source;
         activeDryGainRef.current = dryGain;
         activeWetGainRef.current = wetGain;
+        activeGraphNodesRef.current = [source, dryGain, wetGain, delay, feedback, lpFilter];
 
         source.onended = () => {
           if (activeSourceRef.current === source) {
             activeSourceRef.current = null;
+            disconnectActiveGraph();
           }
           if (token === playTokenRef.current) {
             opts?.onEnded?.();
@@ -257,7 +286,7 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
         }
       }
     },
-    [getAudioContext, stopTunedAudio]
+    [getAudioContext, stopTunedAudio, disconnectActiveGraph]
   );
 
   const resetVoiceTune = useCallback(() => {
@@ -267,6 +296,19 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
   const applyPreset = useCallback((params: VoiceTuneParams) => {
     setVoiceTune({ ...params });
   }, []);
+
+  // 無條件清理 Web Audio 節點、快取與 AudioContext（即使瀏覽器不支援 Web MIDI 也不會洩漏）
+  useEffect(() => {
+    const bufferCache = bufferCacheRef.current;
+    return () => {
+      stopTunedAudio();
+      bufferCache.clear();
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
+    };
+  }, [stopTunedAudio]);
 
   // Web MIDI 監聽與 CC 自動學習
   useEffect(() => {
@@ -308,7 +350,10 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
       // 1. 若處於手動指定學習模式
       const learning = learningParamRef.current;
       if (learning) {
-        setCcMap((prev) => ({ ...prev, [learning]: cc }));
+        const nextMap = { ...ccMapRef.current, [learning]: cc };
+        ccMapRef.current = nextMap;
+        learningParamRef.current = null;
+        setCcMap(nextMap);
         setLearningParam(null);
         applyCcToParam(learning, norm01);
         return;
@@ -329,26 +374,28 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
         return;
       }
 
-      // 2b. 導覽按鍵偵測（CC 互斥：已綁定給滑桿的 CC 絕對不觸發導覽；僅按下 >=64 觸發，500ms 冷卻防連跳）
-      if (rawVal >= 64) {
-        const nowMs = performance.now();
-        if (nowMs - lastNavAtRef.current > 500) {
-          if (DEFAULT_NAV_PREV_CCS.has(cc)) {
-            lastNavAtRef.current = nowMs;
-            onNavCommandRef.current?.('PREV');
-            return;
-          }
-          if (DEFAULT_NAV_NEXT_CCS.has(cc)) {
-            lastNavAtRef.current = nowMs;
-            onNavCommandRef.current?.('NEXT');
-            return;
-          }
-          if (DEFAULT_NAV_BACK_CCS.has(cc)) {
-            lastNavAtRef.current = nowMs;
-            onNavCommandRef.current?.('BACK');
-            return;
+      // 2b. 導覽按鍵偵測（CC 互斥：已綁定給滑桿的 CC 絕對不觸發導覽；預設導覽按鍵放開 value=0 也必須攔截，避免被誤自動綁定為滑桿）
+      const isDefaultNavCc =
+        DEFAULT_NAV_PREV_CCS.has(cc) ||
+        DEFAULT_NAV_NEXT_CCS.has(cc) ||
+        DEFAULT_NAV_BACK_CCS.has(cc);
+      if (isDefaultNavCc) {
+        if (rawVal >= 64) {
+          const nowMs = performance.now();
+          if (nowMs - lastNavAtRef.current > 500) {
+            if (DEFAULT_NAV_PREV_CCS.has(cc)) {
+              lastNavAtRef.current = nowMs;
+              onNavCommandRef.current?.('PREV');
+            } else if (DEFAULT_NAV_NEXT_CCS.has(cc)) {
+              lastNavAtRef.current = nowMs;
+              onNavCommandRef.current?.('NEXT');
+            } else if (DEFAULT_NAV_BACK_CCS.has(cc)) {
+              lastNavAtRef.current = nowMs;
+              onNavCommandRef.current?.('BACK');
+            }
           }
         }
+        return;
       }
 
       // 3. KORG nanoKONTROL2 / 常見硬體預設 CC 對應
@@ -372,13 +419,19 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
 
       // 4. 若使用者轉動未知 CC，自動依序綁定空位（讓任何品牌 MIDI 控制器都能隨插即用）
       if (map.pitchSemitones === null) {
-        setCcMap((prev) => ({ ...prev, pitchSemitones: cc }));
+        const nextMap = { ...map, pitchSemitones: cc };
+        ccMapRef.current = nextMap;
+        setCcMap(nextMap);
         applyCcToParam('pitchSemitones', norm01);
       } else if (map.speedRate === null) {
-        setCcMap((prev) => ({ ...prev, speedRate: cc }));
+        const nextMap = { ...map, speedRate: cc };
+        ccMapRef.current = nextMap;
+        setCcMap(nextMap);
         applyCcToParam('speedRate', norm01);
       } else if (map.echoAmount === null) {
-        setCcMap((prev) => ({ ...prev, echoAmount: cc }));
+        const nextMap = { ...map, echoAmount: cc };
+        ccMapRef.current = nextMap;
+        setCcMap(nextMap);
         applyCcToParam('echoAmount', norm01);
       }
     };
@@ -419,9 +472,8 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
           input.onmidimessage = null;
         });
       }
-      stopTunedAudio();
     };
-  }, [stopTunedAudio]);
+  }, []);
 
   return {
     voiceTune,

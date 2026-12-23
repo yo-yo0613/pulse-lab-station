@@ -13,79 +13,15 @@ import { calculateRank, generateVerificationCode } from './utils/math';
 import { Sliders, Mic } from 'lucide-react';
 import { SharePage } from './components/SharePage';
 import { SeeHowYouSpeakApp } from './components/SeeHowYouSpeakApp';
+import { ShysV2ShowcaseApp } from './components/shys-v2/ShysV2ShowcaseApp';
 import { SpeakSharePage } from './components/SpeakSharePage';
 import { MobileWebRemote } from './components/MobileWebRemote';
 
-export function App() {
-  // 檢查是否為展場掌上型手機遙控器頁面 (?remote=true, /remote, #/remote)
-  const isRemoteView = () => {
-    if (typeof window === 'undefined') return false;
-    return (
-      window.location.search.includes('remote=true') ||
-      window.location.pathname.startsWith('/remote') ||
-      window.location.hash.startsWith('#/remote')
-    );
-  };
+interface PulseLabStationAppProps {
+  onSwitchToSpeak: () => void;
+}
 
-  // 檢查是否為手機掃碼《See How You Speak》分享頁面
-  const isSpeakShareView = () => {
-    if (typeof window === 'undefined') return false;
-    return (
-      window.location.pathname.startsWith('/share-speak') ||
-      window.location.hash.startsWith('#/share-speak') ||
-      window.location.search.includes('share-speak')
-    );
-  };
-
-  // 檢查是否為手機掃碼《PULSE LAB》分享頁面 (/share, ?share=true, #/share)
-  const isPulseShareView = () => {
-    if (typeof window === 'undefined') return false;
-    return (
-      window.location.pathname.startsWith('/share') ||
-      window.location.hash.startsWith('#/share') ||
-      window.location.search.includes('share=true')
-    );
-  };
-
-  if (isRemoteView()) {
-    return <MobileWebRemote />;
-  }
-
-  if (isSpeakShareView()) {
-    return <SpeakSharePage />;
-  }
-
-  if (isPulseShareView()) {
-    return <SharePage />;
-  }
-
-  // 模式切換判斷 (預設進入 See How You Speak 演示林妤安專案，支援一鍵切回 PULSE LAB)
-  const getInitialMode = (): 'speak' | 'pulse' => {
-    if (typeof window === 'undefined') return 'speak';
-    const search = window.location.search;
-    if (search.includes('mode=pulse')) return 'pulse';
-    if (search.includes('mode=speak')) return 'speak';
-    return 'speak';
-  };
-
-  const [appMode, setAppMode] = useState<'speak' | 'pulse'>(getInitialMode);
-
-  // 若處於 See How You Speak 模式，渲染專屬聲音互動架構
-  if (appMode === 'speak') {
-    return (
-      <SeeHowYouSpeakApp
-        onSwitchMode={() => {
-          setAppMode('pulse');
-          const url = new URL(window.location.href);
-          url.searchParams.set('mode', 'pulse');
-          window.history.pushState({}, '', url.toString());
-        }}
-      />
-    );
-  }
-
-  // --- 以下為 PULSE LAB 體感主站邏輯 (完全保留) ---
-
+function PulseLabStationApp({ onSwitchToSpeak }: PulseLabStationAppProps) {
   // 僅在實體互動展演主站鎖定滾動與手勢
   useEffect(() => {
     document.body.classList.add('kiosk-locked');
@@ -106,34 +42,57 @@ export function App() {
     isEmulated: false,
   });
 
-  // 倒數秒數
   const [remainingSeconds, setRemainingSeconds] = useState(theme.gameplay.sessionDurationSeconds);
   const sessionTimerRef = useRef<number | null>(null);
-
-  // 最佳瞬間快照與海報數據
+  const snapshotDelayTimerRef = useRef<number | null>(null);
   const [posterData, setPosterData] = useState<PosterExportData | null>(null);
 
-  // 硬體與調試控制項
   const [isDebugOpen, setIsDebugOpen] = useState(false);
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [isCameraActive, setIsCameraActive] = useState(true);
   const [selectedCameraId, setSelectedCameraId] = useState<string | undefined>(undefined);
   const [isEmulationMode, setIsEmulationMode] = useState(false);
 
-  // 音效解鎖與喚醒鎖狀態
   const [isAudioUnlocked, setIsAudioUnlocked] = useState(false);
   const [wakeLockActive, setWakeLockActive] = useState(false);
-  const wakeLockSentinelRef = useRef<any>(null);
+  const wakeLockSentinelRef = useRef<{
+    addEventListener: (ev: string, cb: () => void) => void;
+    release: () => Promise<void>;
+  } | null>(null);
 
-  // 1. 喚醒鎖自癒巡檢 (Screen Wake Lock API with Visibility Re-acquire Loop)
   useEffect(() => {
+    return () => {
+      if (sessionTimerRef.current) clearInterval(sessionTimerRef.current);
+      if (snapshotDelayTimerRef.current) clearTimeout(snapshotDelayTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
     const acquireWakeLock = async () => {
-      if (typeof navigator !== 'undefined' && 'wakeLock' in navigator && document.visibilityState === 'visible') {
+      if (
+        typeof navigator !== 'undefined' &&
+        'wakeLock' in navigator &&
+        document.visibilityState === 'visible'
+      ) {
         try {
-          wakeLockSentinelRef.current = await (navigator as any).wakeLock.request('screen');
+          const wl = navigator as unknown as {
+            wakeLock: {
+              request: (type: 'screen') => Promise<{
+                addEventListener: (ev: string, cb: () => void) => void;
+                release: () => Promise<void>;
+              }>;
+            };
+          };
+          const sentinel = await wl.wakeLock.request('screen');
+          if (!active) {
+            sentinel.release().catch(() => {});
+            return;
+          }
+          wakeLockSentinelRef.current = sentinel;
           setWakeLockActive(true);
-          wakeLockSentinelRef.current.addEventListener('release', () => {
-            setWakeLockActive(false);
+          sentinel.addEventListener('release', () => {
+            if (active) setWakeLockActive(false);
           });
         } catch (e) {
           console.warn('[PULSE LAB] WakeLock request deferred/ignored:', e);
@@ -141,26 +100,25 @@ export function App() {
       }
     };
 
-    acquireWakeLock();
+    void acquireWakeLock();
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        acquireWakeLock();
+        void acquireWakeLock();
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
+      active = false;
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (wakeLockSentinelRef.current) {
-        try {
-          wakeLockSentinelRef.current.release();
-        } catch (_) {}
+        wakeLockSentinelRef.current.release().catch(() => {});
+        wakeLockSentinelRef.current = null;
       }
     };
   }, []);
 
-  // 2. Kiosk 事件禁錮鎖定 (Event Jail) 與維護者快捷鍵
   useEffect(() => {
     const cleanupJail = setupKioskEventJail(() => {
       setIsDebugOpen((prev) => !prev);
@@ -168,13 +126,11 @@ export function App() {
     return cleanupJail;
   }, []);
 
-  // 3. 初次全螢幕手勢解鎖 Web Audio
   const handleUserGestureUnlock = useCallback(async () => {
     await unlockAndCheckAudioContext();
     setIsAudioUnlocked(true);
   }, []);
 
-  // 維護者點擊暗樁 (連續點擊左上角 5 次)
   const handleAdminTap = useCallback(() => {
     handleMaintainerTap(() => {
       setIsDebugOpen((prev) => !prev);
@@ -182,23 +138,25 @@ export function App() {
   }, []);
 
   const statsRef = useRef(stats);
-  statsRef.current = stats;
+  useEffect(() => {
+    statsRef.current = stats;
+  }, [stats]);
 
-  // 30 秒時限到達，進入結算定格 (ACTIVE -> FREEZE_CAPTURE)
   const handleSessionFinish = useCallback(() => {
-    if (sessionTimerRef.current) clearInterval(sessionTimerRef.current);
+    if (sessionTimerRef.current) {
+      clearInterval(sessionTimerRef.current);
+      sessionTimerRef.current = null;
+    }
     playShutterSound();
     setFsmState('FREEZE_CAPTURE');
   }, []);
 
-  // 啟動 30 秒體驗 (IDLE -> ACTIVE)
   const handleActivate = useCallback(async () => {
     await unlockAndCheckAudioContext();
     setIsAudioUnlocked(true);
     setRemainingSeconds(theme.gameplay.sessionDurationSeconds);
     setFsmState('ACTIVE');
 
-    // 啟動倒數計時器
     if (sessionTimerRef.current) clearInterval(sessionTimerRef.current);
     const startTime = performance.now();
     const durationMs = theme.gameplay.sessionDurationSeconds * 1000;
@@ -209,13 +167,15 @@ export function App() {
       setRemainingSeconds(left);
 
       if (elapsed >= durationMs) {
-        if (sessionTimerRef.current) clearInterval(sessionTimerRef.current);
-        handleSessionFinish(); // 時限一到直接切入結算定格！
+        if (sessionTimerRef.current) {
+          clearInterval(sessionTimerRef.current);
+          sessionTimerRef.current = null;
+        }
+        handleSessionFinish();
       }
     }, 100);
   }, [theme.gameplay.sessionDurationSeconds, handleSessionFinish]);
 
-  // 精彩瞬間截圖完成，跳轉 9:16 海報 (FREEZE_CAPTURE -> RESULT_POSTER)
   const handlePeakSnapshotReady = useCallback((blobUrl: string) => {
     const currentStats = statsRef.current;
     const rankInfo = calculateRank(currentStats.pulseScore);
@@ -236,21 +196,26 @@ export function App() {
       surgeCount: currentStats.surgeCount,
     });
 
-    // 稍微延遲 350ms 呈現定格快門效果，再彈出海報
-    setTimeout(() => {
+    if (snapshotDelayTimerRef.current) clearTimeout(snapshotDelayTimerRef.current);
+    snapshotDelayTimerRef.current = window.setTimeout(() => {
       setFsmState('RESULT_POSTER');
     }, 350);
   }, []);
 
-  // 再來一次重置回到 IDLE
   const handleRestart = useCallback(() => {
-    if (sessionTimerRef.current) clearInterval(sessionTimerRef.current);
+    if (sessionTimerRef.current) {
+      clearInterval(sessionTimerRef.current);
+      sessionTimerRef.current = null;
+    }
+    if (snapshotDelayTimerRef.current) {
+      clearTimeout(snapshotDelayTimerRef.current);
+      snapshotDelayTimerRef.current = null;
+    }
     setRemainingSeconds(theme.gameplay.sessionDurationSeconds);
     setPosterData(null);
     setFsmState('IDLE');
   }, [theme.gameplay.sessionDurationSeconds]);
 
-  // 游標模擬開關切換
   const handleToggleEmulation = (val: boolean) => {
     setIsEmulationMode(val);
     poseDetector.setEmulationMode(val);
@@ -261,7 +226,6 @@ export function App() {
       className="relative w-screen h-screen overflow-hidden bg-[#0A0A0A] font-mono select-none"
       onClick={handleUserGestureUnlock}
     >
-      {/* 雙層粒子畫布與動能計算引擎 */}
       <DualKineticCanvas
         fsmState={fsmState}
         theme={theme}
@@ -273,7 +237,6 @@ export function App() {
         isCameraActive={isCameraActive}
       />
 
-      {/* 瑞士極簡數據風 HUD 儀表盤 */}
       <HudOverlay
         fsmState={fsmState}
         stats={stats}
@@ -283,15 +246,11 @@ export function App() {
         wakeLockActive={wakeLockActive}
       />
 
-      {/* 頂部切換至 See How You Speak 模式按鈕 */}
       <div className="fixed top-4 right-20 z-40">
         <button
           onClick={(e) => {
             e.stopPropagation();
-            setAppMode('speak');
-            const url = new URL(window.location.href);
-            url.searchParams.set('mode', 'speak');
-            window.history.pushState({}, '', url.toString());
+            onSwitchToSpeak();
           }}
           className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white font-mono text-xs backdrop-blur-md cursor-pointer transition-all flex items-center gap-2 active:scale-95"
           title="切換至 See How You Speak 聲音動態字體模式"
@@ -301,7 +260,6 @@ export function App() {
         </button>
       </div>
 
-      {/* 待機引導視圖 (IDLE / COUNTDOWN) */}
       <IdleView
         fsmState={fsmState}
         stats={stats}
@@ -311,16 +269,10 @@ export function App() {
         isAudioUnlocked={isAudioUnlocked}
       />
 
-      {/* 結算 9:16 海報展示與下載模態框 */}
       {fsmState === 'RESULT_POSTER' && posterData && (
-        <PosterModal
-          data={posterData}
-          theme={theme}
-          onRestart={handleRestart}
-        />
+        <PosterModal data={posterData} theme={theme} onRestart={handleRestart} />
       )}
 
-      {/* 設計師調試抽屜 (Designer Debug Drawer) */}
       <DebugDrawer
         isOpen={isDebugOpen}
         onClose={() => setIsDebugOpen(false)}
@@ -336,7 +288,6 @@ export function App() {
         onToggleEmulation={handleToggleEmulation}
       />
 
-      {/* 介面右下角隱藏式除錯面板呼叫小按鈕 */}
       <button
         onClick={(e) => {
           e.stopPropagation();
@@ -348,6 +299,79 @@ export function App() {
         <Sliders className="w-4 h-4" />
       </button>
     </main>
+  );
+}
+
+function getInitialMode(): 'v2' | 'speak' | 'pulse' {
+  if (typeof window === 'undefined') return 'v2';
+  const search = window.location.search;
+  if (search.includes('mode=pulse')) return 'pulse';
+  if (search.includes('mode=speak')) return 'speak';
+  return 'v2';
+}
+
+export function App() {
+  const [appMode, setAppMode] = useState<'v2' | 'speak' | 'pulse'>(getInitialMode);
+
+  if (typeof window !== 'undefined') {
+    if (
+      window.location.search.includes('remote=true') ||
+      window.location.pathname.startsWith('/remote') ||
+      window.location.hash.startsWith('#/remote')
+    ) {
+      return <MobileWebRemote />;
+    }
+    if (
+      window.location.pathname.startsWith('/share-speak') ||
+      window.location.hash.startsWith('#/share-speak') ||
+      window.location.search.includes('share-speak')
+    ) {
+      return <SpeakSharePage />;
+    }
+    if (
+      window.location.pathname.startsWith('/share') ||
+      window.location.hash.startsWith('#/share') ||
+      window.location.search.includes('share=true')
+    ) {
+      return <SharePage />;
+    }
+  }
+
+  if (appMode === 'v2') {
+    return (
+      <ShysV2ShowcaseApp
+        onOpenLegacyStudio={() => {
+          setAppMode('speak');
+          const url = new URL(window.location.href);
+          url.searchParams.set('mode', 'speak');
+          window.history.pushState({}, '', url.toString());
+        }}
+      />
+    );
+  }
+
+  if (appMode === 'speak') {
+    return (
+      <SeeHowYouSpeakApp
+        onSwitchMode={() => {
+          setAppMode('pulse');
+          const url = new URL(window.location.href);
+          url.searchParams.set('mode', 'pulse');
+          window.history.pushState({}, '', url.toString());
+        }}
+      />
+    );
+  }
+
+  return (
+    <PulseLabStationApp
+      onSwitchToSpeak={() => {
+        setAppMode('speak');
+        const url = new URL(window.location.href);
+        url.searchParams.set('mode', 'speak');
+        window.history.pushState({}, '', url.toString());
+      }}
+    />
   );
 }
 

@@ -66,7 +66,11 @@ export function computeMatsFramePhysics(input: MatsFrameInput): MatsFramePhysics
 
   const isExplosion = isVoiceActive && smoothVolume > explosionThreshold;
   const explosionIntensity = isExplosion
-    ? clampMats((smoothVolume - explosionThreshold) / Math.max(10, 100 - explosionThreshold), 0.2, 1.0)
+    ? clampMats(
+        (smoothVolume - explosionThreshold) / Math.max(10, 100 - explosionThreshold),
+        0.2,
+        1.0
+      )
     : 0;
 
   return {
