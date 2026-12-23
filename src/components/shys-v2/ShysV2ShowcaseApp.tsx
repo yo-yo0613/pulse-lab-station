@@ -602,25 +602,13 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
                 調整後將自動播放一次 · 可接上 KORG nanoKONTROL2 MIDI 控制器即時連動推桿
               </p>
             </div>
-            <div className="flex items-center gap-2 w-full sm:w-auto">
-              <input
-                type="text"
-                value={customPhrase}
-                onChange={(e) => setCustomPhrase(e.target.value)}
-                placeholder="輸入你想測試的句子..."
-                className="px-4 py-2 rounded-full bg-white/80 border border-black/20 text-sm text-black flex-1 sm:w-64 focus:outline-none focus:border-black"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  setPhaseTick(0);
-                  setReplayEpoch((n) => n + 1);
-                }}
-                className="px-4 py-2 rounded-full bg-black text-white text-xs font-bold whitespace-nowrap hover:bg-black/80 transition cursor-pointer"
-              >
-                ▶ 播放
-              </button>
-            </div>
+            <input
+              type="text"
+              value={customPhrase}
+              onChange={(e) => setCustomPhrase(e.target.value)}
+              placeholder="輸入你想測試的句子..."
+              className="px-4 py-2 rounded-full bg-white/80 border border-black/20 text-sm text-black w-full sm:w-64 focus:outline-none focus:border-black"
+            />
           </div>
 
           {/* 上方黑底動態展示區：直接採用組長原版純白 Canvas 2D 斷句爆裂引擎（無毛毛蟲蠕動） */}
