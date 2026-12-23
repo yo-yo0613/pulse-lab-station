@@ -10,6 +10,7 @@ import {
 import { useAudioAnalyzer } from '../../hooks/useAudioAnalyzer';
 import { useVoiceTuner } from '../../hooks/useVoiceTuner';
 import { DotMatrixWave } from './DotMatrixWave';
+import { ShysSpecPreviewStage } from './ShysSpecPreviewStage';
 
 interface ShysV2ShowcaseAppProps {
   onOpenLegacyStudio: () => void;
@@ -511,7 +512,11 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
         className="relative bg-[#DDDCDC] border-t border-black/10 pt-20 pb-24 px-6 sm:px-10"
       >
         <div className="max-w-6xl mx-auto">
-          <h2 className="text-2xl sm:text-3xl font-black mb-10">效果展示</h2>
+          <h2 className="text-2xl sm:text-3xl font-black mb-6">效果展示</h2>
+
+          <div className="mb-12">
+            <ShysSpecPreviewStage />
+          </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
             {/* 左側暗灰方形預覽框 */}
