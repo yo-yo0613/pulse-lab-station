@@ -689,32 +689,56 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
         <div className="max-w-6xl mx-auto">
           <h2 className="text-2xl sm:text-3xl font-black mb-4">技術</h2>
           <p className="text-sm text-black/75 max-w-2xl mb-10 leading-relaxed">
-            透過 Web Audio API 即時分析音量（RMS）、基頻音高（F0）、延音與氣音，套用{' '}
-            <strong>SHYS參數方案 v{DEFAULT_PLAN.version}</strong> 的協調規則，讓整句文字兼顧視覺張力與中文可讀性。
+            透過 Web Audio API 即時分析音量（dB）、音高（半音 st）、音長、氣音與破音，依{' '}
+            <strong>SHYS 完整規格 v{DEFAULT_PLAN.version}</strong> 的 5 步驟流程轉譯為純白動態字幕。
           </p>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div className="rounded-2xl bg-white/75 border border-black/10 p-6">
-              <p className="text-xs font-mono text-black/50 mb-2">01 / ACOUSTIC RULES</p>
-              <h3 className="text-lg font-black mb-2">11 條基礎聲學規則</h3>
-              <p className="text-xs text-black/70 leading-relaxed">
-                size（38～100）、y（-20～20）、sx（76～220）、weight（500～900）、blur（0～3）、warp（0～20）、gap、vib、crack、tone。
-              </p>
-            </div>
-            <div className="rounded-2xl bg-white/75 border border-black/10 p-6">
-              <p className="text-xs font-mono text-black/50 mb-2">02 / 14 EVENT FX</p>
-              <h3 className="text-lg font-black mb-2">14 種語氣事件特效</h3>
-              <p className="text-xs text-black/70 leading-relaxed">
-                炸開、風吹、魚眼、衝出來、斷一半、回音、左右飄移、晃啊晃、碰撞、氣息漸弱、顫抖、標楷體、吼叫、驚喜。
-              </p>
-            </div>
-            <div className="rounded-2xl bg-white/75 border border-black/10 p-6">
-              <p className="text-xs font-mono text-black/50 mb-2">03 / COHERENCE</p>
-              <h3 className="text-lg font-black mb-2">coh 整句協調限制</h3>
-              <p className="text-xs text-black/70 leading-relaxed">
-                每句最多 {DEFAULT_PLAN.coh.highlight} 個焦點字、smooth {DEFAULT_PLAN.coh.smooth}、noOv 防重疊字距 {DEFAULT_PLAN.coh.space}px，確保繁體中文清晰不打架。
-              </p>
-            </div>
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+            {[
+              {
+                step: '01',
+                title: '逐字資料',
+                desc: '每個字帶有音高、音量、tone、氣音、顫音與破音數值（示範為預設資料，錄音則由聲音即時分析）。',
+              },
+              {
+                step: '02',
+                title: '算相對值',
+                desc: '將每個字與整句平均比較：音量大幾 dB、音高高幾個半音、音長比平均長或短。',
+              },
+              {
+                step: '03',
+                title: '規則換畫面',
+                desc: '線性映射至視覺參數，例如音量相對值對應字級 38–100px、音長對應字寬 76–220%。',
+              },
+              {
+                step: '04',
+                title: '協調做限制',
+                desc: `強調上限 ${DEFAULT_PLAN.coh.highlight} 字、每字效果上限 ${DEFAULT_PLAN.coh.budget} 種、平滑 ${DEFAULT_PLAN.coh.smooth}、停頓換句、底部對齊 0.8 與整句液化。`,
+              },
+              {
+                step: '05',
+                title: '事件特效',
+                desc: '14 種標記事件（爆炸、風吹等）；唯一自動觸發為「氣息漸弱（比前一字低 ≥ 4dB）」。',
+              },
+            ].map((item) => (
+              <div
+                key={item.step}
+                className="rounded-2xl bg-white/80 border border-black/10 p-5 flex flex-col gap-2"
+              >
+                <span className="text-xs font-mono font-bold text-black/45">{item.step}</span>
+                <h3 className="text-base font-black text-black">{item.title}</h3>
+                <p className="text-xs text-black/70 leading-relaxed">{item.desc}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-6 rounded-xl bg-black/5 border border-black/10 px-5 py-4 text-xs text-black/75 leading-relaxed space-y-1">
+            <p>
+              <strong>固定種子一致性：</strong>破音與顫抖的細小抖動使用固定公式（以字元編號為種子），因此每次重播結果完全一致，不是隨機重骰。
+            </p>
+            <p>
+              <strong>目前限制：</strong>本網頁不含語音辨識，直接錄音時文字係對應既定台詞，音高與音量則由實際聲音量測取得。
+            </p>
           </div>
         </div>
       </section>
