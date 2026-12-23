@@ -35,6 +35,24 @@ interface PreviewPreset {
 
 export const SHYS_SPEC_PRESETS: PreviewPreset[] = [
   {
+    id: 'loud',
+    label: '激動版｜我真的不想再說第二遍了',
+    duration: 4.9,
+    chars: [
+      { char: '我', start: 0.0, dur: 0.22, size: 49, weight: 500, scaleX: 0.93, yOffset: -2, blur: 1.5, opacity: 0.86, gap: 0, seg: 0, fx: 'liquify', amt: 6 },
+      { char: '真', start: 0.22, dur: 0.45, size: 59, weight: 500, scaleX: 1.59, yOffset: -1, blur: 0, opacity: 1, gap: 6, seg: 0, fx: 'liquify', amt: 12 },
+      { char: '的', start: 0.67, dur: 0.1, size: 53, weight: 500, scaleX: 0.76, yOffset: -1, blur: 0.6, opacity: 0.68, gap: 6, seg: 0 },
+      { char: '不', start: 1.22, dur: 0.2, size: 68, weight: 500, scaleX: 0.88, yOffset: 0, blur: 0, opacity: 1, gap: 0, seg: 1, fx: 'spiky', amt: 0.85 },
+      { char: '想', start: 1.42, dur: 0.24, size: 65, weight: 500, scaleX: 0.99, yOffset: -1, blur: 0.6, opacity: 0.9, gap: 10, seg: 1, fx: 'liquify', amt: 9 },
+      { char: '再', start: 1.91, dur: 0.14, size: 66, weight: 500, scaleX: 0.76, yOffset: -1, blur: 0, opacity: 1, gap: 0, seg: 2 },
+      { char: '說', start: 2.05, dur: 0.14, size: 72, weight: 500, scaleX: 0.76, yOffset: 0, blur: 0, opacity: 1, gap: 6, seg: 2 },
+      { char: '第', start: 2.49, dur: 0.18, size: 82, weight: 500, scaleX: 0.82, yOffset: -2, blur: 0, opacity: 1, gap: 0, seg: 3, fx: 'spiky', amt: 0.66 },
+      { char: '二', start: 2.79, dur: 0.2, size: 102, weight: 900, scaleX: 0.88, yOffset: -4, blur: 0, opacity: 1, gap: 18, seg: 3, fx: 'spiky', amt: 1.41 },
+      { char: '遍', start: 3.11, dur: 0.5, size: 97, weight: 900, scaleX: 1.73, yOffset: -3, blur: 0, opacity: 1, gap: 24, seg: 3, fx: 'spiky', amt: 1.6 },
+      { char: '了', start: 3.69, dur: 0.55, size: 46, weight: 500, scaleX: 1.88, yOffset: 2, blur: 2.4, opacity: 0.58, gap: 14, seg: 3, fx: 'liquify', amt: 10 },
+    ],
+  },
+  {
     id: 'angry',
     label: '生氣吼叫｜你給我閉嘴',
     duration: 3.1,
