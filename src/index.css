@@ -53,8 +53,8 @@
     -webkit-user-select: none;
   }
 
-  /* 消除捲軸與觸控預設反白 */
-  ::-webkit-scrollbar {
+  /* 僅在 Kiosk 鎖定模式下消除捲軸 */
+  body.kiosk-locked::-webkit-scrollbar {
     display: none;
   }
 }
