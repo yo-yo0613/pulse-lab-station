@@ -160,11 +160,7 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
   const [faderSmooth, setFaderSmooth] = useState(Math.round(DEFAULT_PLAN.coh.smooth * 100));
   const [micEnabled, setMicEnabled] = useState(false);
   const [phaseTick, setPhaseTick] = useState(0);
-  const [prefersReducedMotion, setPrefersReducedMotion] = useState(() =>
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      : false
-  );
+  const [replayEpoch, setReplayEpoch] = useState(0);
   const [replayPulse, setReplayPulse] = useState(0);
 
   const rafRef = useRef<number | null>(null);
@@ -187,20 +183,13 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
     setFaderIntensity(Math.round(tuner.voiceTune.echoAmount * 100));
   }, [tuner.midiStatus, tuner.voiceTune]);
 
-  // 輕量動畫相位驅動（respects prefers-reduced-motion）
+  // 逐字播放動畫相位驅動（確保預設展示與點擊情緒／播放鍵時都會實際逐字跑動）
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const onChange = () => setPrefersReducedMotion(mq.matches);
-    mq.addEventListener?.('change', onChange);
-    if (mq.matches) {
-      return () => mq.removeEventListener?.('change', onChange);
-    }
-
+    if (typeof window === 'undefined') return;
     const start = performance.now();
     let lastEmit = start;
     const tick = (now: number) => {
-      if (now - lastEmit >= 120) {
+      if (now - lastEmit >= 75) {
         lastEmit = now;
         setPhaseTick((now - start) / 1000);
       }
@@ -208,10 +197,9 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
     };
     rafRef.current = requestAnimationFrame(tick);
     return () => {
-      mq.removeEventListener?.('change', onChange);
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
-  }, []);
+  }, [replayEpoch]);
 
   const handleToggleMic = async () => {
     if (micEnabled) {
@@ -240,6 +228,8 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
     setFaderSmooth(preset.smooth);
     setCustomPhrase(preset.sample);
     setReplayPulse((n) => n + 1);
+    setPhaseTick(0);
+    setReplayEpoch((n) => n + 1);
   };
 
   const scrollToSection = (id: string) => {
@@ -323,24 +313,18 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
     holdSec = 1.4,
     darkBg = true
   ) => {
-    // 若系統開啟「減少動態效果」，直接完整清晰顯示整句，絕不變黑畫面
-    if (prefersReducedMotion) {
-      return renderStyledChars(styles, darkBg);
-    }
-
     const total = Math.max(1, styles.length);
-    const cycleSec = total * stepSec + holdSec + 0.3;
-    // 起始相位往前推 0.6s，確保一進頁面就能看到文字，不會出現全黑空窗
-    const t = (phaseTick + 0.6) % cycleSec;
+    const cycleSec = total * stepSec + holdSec + 0.28;
+    const t = phaseTick % cycleSec;
     const isResetting = t > total * stepSec + holdSec;
 
     return styles.map((s, idx) => {
       const charStart = idx * stepSec;
       const shown = t >= charStart && !isResetting;
-      const progress = shown ? Math.min(1, Math.max(0.25, (t - charStart) / 0.18)) : 0;
+      const progress = shown ? Math.min(1, Math.max(0.28, (t - charStart) / 0.16)) : 0;
       const eased = 1 - Math.pow(1 - progress, 3);
-      const slideY = (1 - eased) * 12;
-      const popScale = 0.88 + eased * 0.12;
+      const slideY = (1 - eased) * 14;
+      const popScale = 0.86 + eased * 0.14;
 
       return (
         <span
@@ -352,7 +336,7 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
             fontFamily: s.isKaiti
               ? '"DFKai-SB", "BiauKai", "Kaiti TC", serif'
               : '"Noto Sans TC", "Inter", system-ui, sans-serif',
-            transform: `translate3d(${s.translateXPx * 0.35}px, ${(s.translateYPx + slideY).toFixed(1)}px, 0) scale(${(s.scaleX * popScale).toFixed(2)}, ${(s.scaleY * popScale).toFixed(2)})`,
+            transform: `translate3d(${s.translateXPx * 0.25}px, ${(s.translateYPx + slideY).toFixed(1)}px, 0) scale(${(s.scaleX * popScale).toFixed(2)}, ${(s.scaleY * popScale).toFixed(2)})`,
             letterSpacing: `${s.letterSpacingPx}px`,
             filter: s.blurPx > 0.05 && shown ? `blur(${s.blurPx}px)` : undefined,
             opacity: shown ? Number((s.opacity * eased).toFixed(2)) : 0.08,
@@ -650,13 +634,25 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
                 調整後將自動播放一次 · 可接上 KORG nanoKONTROL2 MIDI 控制器即時連動推桿
               </p>
             </div>
-            <input
-              type="text"
-              value={customPhrase}
-              onChange={(e) => setCustomPhrase(e.target.value)}
-              placeholder="輸入你想測試的句子..."
-              className="px-4 py-2 rounded-full bg-white/80 border border-black/20 text-sm text-black w-full sm:w-64 focus:outline-none focus:border-black"
-            />
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <input
+                type="text"
+                value={customPhrase}
+                onChange={(e) => setCustomPhrase(e.target.value)}
+                placeholder="輸入你想測試的句子..."
+                className="px-4 py-2 rounded-full bg-white/80 border border-black/20 text-sm text-black flex-1 sm:w-64 focus:outline-none focus:border-black"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setPhaseTick(0);
+                  setReplayEpoch((n) => n + 1);
+                }}
+                className="px-4 py-2 rounded-full bg-black text-white text-xs font-bold whitespace-nowrap hover:bg-black/80 transition cursor-pointer"
+              >
+                ▶ 播放
+              </button>
+            </div>
           </div>
 
           {/* 上方黑底動態展示區（像說話一樣逐字依序進場，節奏連動「速度快慢」推桿） */}
