@@ -601,10 +601,22 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
             />
           </div>
 
-          {/* 上方黑底動態展示區 */}
-          <div className="w-full min-h-[210px] rounded-2xl bg-black text-white flex items-center justify-center px-6 py-10 overflow-hidden shadow-lg">
-            <div className="flex flex-wrap items-center justify-center text-center">
-              {renderStyledChars(makerStyles, true)}
+          {/* 上方黑底動態展示區（無縫跑馬燈，滑鼠移入可暫停，速度連動「速度快慢」推桿） */}
+          <div className="shys-marquee-wrap w-full min-h-[210px] rounded-2xl bg-black text-white flex items-center overflow-hidden shadow-lg">
+            <div
+              className="shys-marquee-track py-10"
+              style={
+                {
+                  '--marquee-dur': `${Math.max(5, Math.round(22 - faderSpeed * 0.15))}s`,
+                } as React.CSSProperties
+              }
+            >
+              <div className="inline-flex items-center px-12 shrink-0">
+                {renderStyledChars(makerStyles, true)}
+              </div>
+              <div className="inline-flex items-center px-12 shrink-0" aria-hidden="true">
+                {renderStyledChars(makerStyles, true)}
+              </div>
             </div>
           </div>
 

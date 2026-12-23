@@ -94,3 +94,32 @@
 .shake-active {
   animation: screen-shake 0.3s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
 }
+
+/* P5 字形製作：無縫純白跑馬燈（走馬燈） */
+@keyframes shys-marquee-scroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.shys-marquee-track {
+  display: inline-flex;
+  align-items: center;
+  width: max-content;
+  white-space: nowrap;
+  animation: shys-marquee-scroll var(--marquee-dur, 14s) linear infinite;
+  will-change: transform;
+}
+
+.shys-marquee-wrap:hover .shys-marquee-track {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shys-marquee-track {
+    animation: none;
+  }
+}
