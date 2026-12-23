@@ -227,6 +227,7 @@ export const ShysSpecPreviewStage: React.FC = () => {
           {preset.chars.map((c, idx) => {
             if (c.seg !== currentSeg) return null;
             const shown = timeSec >= c.start;
+            if (!shown) return null;
             const ap = shysClamp((timeSec - c.start) / 0.12, 0, 1);
             const p = shysClamp((timeSec - c.start) / c.dur, 0, 1);
             const sx = 1 + (c.scaleX - 1) * shysEase(p);
@@ -237,13 +238,14 @@ export const ShysSpecPreviewStage: React.FC = () => {
                 key={`${preset.id}-${idx}`}
                 className="relative inline-flex items-center justify-center leading-none"
                 style={{
-                  marginLeft: idx === 0 || preset.chars[idx - 1].seg !== c.seg ? 0 : `${c.gap}px`,
+                  marginLeft:
+                    idx === 0 || preset.chars[idx - 1].seg !== c.seg ? 0 : `${c.gap}px`,
                   fontSize: `${c.size}px`,
                   fontWeight: c.weight,
                   fontFamily: '"Noto Sans TC", sans-serif',
                   color: hasCanvas ? 'transparent' : '#FFFFFF',
-                  opacity: shown ? c.opacity * ap : 0,
-                  filter: c.blur > 0.05 && shown ? `blur(${c.blur.toFixed(2)}px)` : undefined,
+                  opacity: c.opacity * ap,
+                  filter: c.blur > 0.05 ? `blur(${c.blur.toFixed(2)}px)` : undefined,
                   transform: `translate3d(0, ${(c.yOffset + (1 - ap) * 8).toFixed(1)}px, 0) scaleX(${sx.toFixed(3)})`,
                   textShadow:
                     !hasCanvas && c.weight >= 900 ? '0 0 18px rgba(255,255,255,0.45)' : undefined,

@@ -67,4 +67,13 @@ describe('shysParamsEngine (SHYS參數方案.json)', () => {
     const styles = computeCoordinatedLineStyles('字距防撞', plan, 0.5);
     expect(styles.every((s) => s.letterSpacingPx >= 2)).toBe(true);
   });
+
+  it('never blurs text in Normal resting mode (energy01 = 0, intensity01 = 0)', () => {
+    const plan = parseShysParamPlan(rawPlan)!;
+    const styles = computeCoordinatedLineStyles('你今天好嗎', plan, 0, {
+      intensity01: 0,
+      eventOverride: '',
+    });
+    expect(styles.every((s) => s.blurPx === 0)).toBe(true);
+  });
 });

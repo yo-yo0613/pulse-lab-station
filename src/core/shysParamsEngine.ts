@@ -299,7 +299,10 @@ export function computeCoordinatedLineStyles(
     if (gapRule?.on && isHighlight) {
       letterSpacingPx += clamp((gapRule.outMax / 56) * 4 * intensity01, 0, 6);
     }
-    let blurPx = blurRule?.on && e < 0.25 ? clamp((0.25 - e) * 4 * blurRule.outMax, 0, 3) : 0;
+    let blurPx =
+      blurRule?.on && intensity01 > 0.05 && e < 0.25
+        ? clamp((0.25 - e) * 4 * blurRule.outMax, 0, 3)
+        : 0;
     let opacity = 1;
     let isKaiti = false;
     let textShadow = 'none';
