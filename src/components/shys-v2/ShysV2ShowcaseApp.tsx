@@ -309,6 +309,50 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
     ]
   );
 
+  const renderSpokenChars = (
+    styles: ReturnType<typeof computeCoordinatedLineStyles>,
+    stepSec: number,
+    holdSec = 1.4,
+    darkBg = true
+  ) => {
+    const total = Math.max(1, styles.length);
+    const cycleSec = total * stepSec + holdSec + 0.3;
+    const t = phaseTick % cycleSec;
+    const isResetting = t > total * stepSec + holdSec;
+
+    return styles.map((s, idx) => {
+      const charStart = idx * stepSec;
+      const shown = t >= charStart && !isResetting;
+      const progress = shown ? Math.min(1, (t - charStart) / 0.18) : 0;
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const slideY = (1 - eased) * 14;
+      const popScale = 0.86 + eased * 0.14;
+
+      return (
+        <span
+          key={`${idx}-${s.char}`}
+          className="inline-block transition-[transform,opacity] duration-150"
+          style={{
+            fontSize: `${s.fontSizePx}px`,
+            fontWeight: s.fontWeight,
+            fontFamily: s.isKaiti
+              ? '"DFKai-SB", "BiauKai", "Kaiti TC", serif'
+              : '"Noto Sans TC", "Inter", system-ui, sans-serif',
+            transform: `translate3d(${s.translateXPx * 0.35}px, ${(s.translateYPx + slideY).toFixed(1)}px, 0) scale(${(s.scaleX * popScale).toFixed(2)}, ${(s.scaleY * popScale).toFixed(2)})`,
+            letterSpacing: `${s.letterSpacingPx}px`,
+            filter: s.blurPx > 0.05 && shown ? `blur(${s.blurPx}px)` : undefined,
+            opacity: shown ? Number((s.opacity * eased).toFixed(2)) : 0,
+            textShadow:
+              darkBg && s.isHighlight && shown ? '0 0 18px rgba(255,255,255,0.45)' : undefined,
+            color: darkBg ? '#FFFFFF' : '#0A0A0A',
+          }}
+        >
+          {s.char === ' ' ? '\u00A0' : s.char}
+        </span>
+      );
+    });
+  };
+
   const renderStyledChars = (
     styles: ReturnType<typeof computeCoordinatedLineStyles>,
     darkBg = true
@@ -458,9 +502,9 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
           <p className="text-xs uppercase tracking-[0.28em] text-white/75 mb-4">
             {heroDynamicOn ? '動態情緒字幕 ON · SHYS 參數方案 v1' : '一般平淡字幕 OFF'}
           </p>
-          <div className="min-h-[120px] flex flex-wrap items-center justify-center leading-tight px-2">
+          <div className="min-h-[120px] flex flex-wrap items-end justify-center leading-tight px-2">
             {heroDynamicOn ? (
-              renderStyledChars(heroStyles, true)
+              renderSpokenChars(heroStyles, 0.18, 1.5, true)
             ) : (
               <span className="text-2xl sm:text-4xl font-normal tracking-wide text-white/90">
                 我們等一下要直接去設計館討論耶！
@@ -601,22 +645,15 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
             />
           </div>
 
-          {/* 上方黑底動態展示區（無縫跑馬燈，滑鼠移入可暫停，速度連動「速度快慢」推桿） */}
-          <div className="shys-marquee-wrap w-full min-h-[210px] rounded-2xl bg-black text-white flex items-center overflow-hidden shadow-lg">
-            <div
-              className="shys-marquee-track py-10"
-              style={
-                {
-                  '--marquee-dur': `${Math.max(5, Math.round(22 - faderSpeed * 0.15))}s`,
-                } as React.CSSProperties
-              }
-            >
-              <div className="inline-flex items-center px-12 shrink-0">
-                {renderStyledChars(makerStyles, true)}
-              </div>
-              <div className="inline-flex items-center px-12 shrink-0" aria-hidden="true">
-                {renderStyledChars(makerStyles, true)}
-              </div>
+          {/* 上方黑底動態展示區（像說話一樣逐字依序進場，節奏連動「速度快慢」推桿） */}
+          <div className="w-full min-h-[210px] rounded-2xl bg-black text-white flex items-end justify-center px-6 py-12 overflow-hidden shadow-lg">
+            <div className="flex flex-wrap items-end justify-center text-center gap-y-2">
+              {renderSpokenChars(
+                makerStyles,
+                Math.max(0.08, 0.34 - (faderSpeed / 100) * 0.22),
+                1.4,
+                true
+              )}
             </div>
           </div>
 
