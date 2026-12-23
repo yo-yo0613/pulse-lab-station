@@ -161,7 +161,6 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
   const [micEnabled, setMicEnabled] = useState(false);
   const [phaseTick, setPhaseTick] = useState(0);
   const [replayEpoch, setReplayEpoch] = useState(0);
-  const [replayPulse, setReplayPulse] = useState(0);
 
   const rafRef = useRef<number | null>(null);
   const audio = useAudioAnalyzer();
@@ -227,7 +226,6 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
     setFaderIntensity(preset.intensity);
     setFaderSmooth(preset.smooth);
     setCustomPhrase(preset.sample);
-    setReplayPulse((n) => n + 1);
     setPhaseTick(0);
     setReplayEpoch((n) => n + 1);
   };
@@ -238,11 +236,6 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
   };
 
   const activeShowcase = SHOWCASE_EFFECTS[selectedEffectIdx] || SHOWCASE_EFFECTS[0];
-  const activeEmotion = EMOTION_PRESETS.find((e) => e.id === activeEmotionId) || EMOTION_PRESETS[0];
-
-  const liveMicEnergy =
-    micEnabled && audio.audioMetrics.isVoiceActive ? audio.audioMetrics.smoothVolume / 100 : 0;
-  const effectiveEnergy = Math.max(faderVolume / 100, liveMicEnergy);
 
   const heroStyles = useMemo(
     () =>
@@ -280,31 +273,6 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
         }
       ),
     [activeShowcase, showcaseSlider, phaseTick]
-  );
-
-  const makerStyles = useMemo(
-    () =>
-      computeCoordinatedLineStyles(customPhrase || 'See How U Speak', DEFAULT_PLAN, effectiveEnergy, {
-        speed01: faderSpeed / 100,
-        smooth01: faderSmooth / 100,
-        pitch01: micEnabled ? audio.audioMetrics.pitchNormalized : 0.55,
-        eventOverride: activeEmotion.event,
-        intensity01: faderIntensity / 100,
-        phaseTick: phaseTick + replayPulse * 0.25,
-        baseFontSizePx: 54,
-      }),
-    [
-      customPhrase,
-      effectiveEnergy,
-      faderSpeed,
-      faderSmooth,
-      micEnabled,
-      audio.audioMetrics.pitchNormalized,
-      activeEmotion.event,
-      faderIntensity,
-      phaseTick,
-      replayPulse,
-    ]
   );
 
   const renderSpokenChars = (
@@ -655,17 +623,8 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
             </div>
           </div>
 
-          {/* 上方黑底動態展示區（像說話一樣逐字依序進場，節奏連動「速度快慢」推桿） */}
-          <div className="w-full min-h-[210px] rounded-2xl bg-black text-white flex items-end justify-center px-6 py-12 overflow-hidden shadow-lg">
-            <div className="flex flex-wrap items-end justify-center text-center gap-y-2">
-              {renderSpokenChars(
-                makerStyles,
-                Math.max(0.08, 0.34 - (faderSpeed / 100) * 0.22),
-                1.4,
-                true
-              )}
-            </div>
-          </div>
+          {/* 上方黑底動態展示區：直接採用組長原版純白 Canvas 2D 斷句爆裂引擎（無毛毛蟲蠕動） */}
+          <ShysSpecPreviewStage />
 
           {/* 下方灰底控制面板 */}
           <div className="mt-6 rounded-2xl bg-[#9B9B9B]/90 p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center shadow-sm">

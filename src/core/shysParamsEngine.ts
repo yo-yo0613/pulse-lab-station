@@ -215,10 +215,10 @@ export function computeCoordinatedLineStyles(
   const blurRule = getRule(plan, 'blur');
   const gapRule = getRule(plan, 'gap');
 
-  // 1. 產生每個字元的原始能量曲線，並套用 smooth 平滑
+  // 1. 產生每個字元的原始能量曲線（移除連續正弦波蠕動，改為靜止定格的聲學對比）
   const rawEnergies = chars.map((_, idx) => {
     const pos = chars.length > 1 ? idx / (chars.length - 1) : 0.5;
-    const wave = Math.sin(pos * Math.PI * 1.3 + phase * (1.5 + speed01 * 2.5));
+    const wave = Math.sin(pos * Math.PI * 1.15);
     const local = clamp(energy01 * (0.65 + 0.35 * wave) + intensity01 * 0.25, 0, 1);
     return local;
   });
