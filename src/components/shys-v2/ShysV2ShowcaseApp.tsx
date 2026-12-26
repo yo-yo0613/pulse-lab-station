@@ -909,19 +909,43 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <ol className="text-sm text-black/80 space-y-2 list-decimal list-inside">
-              <li>開啟 Chrome / Edge 前往 <code>chrome://extensions</code></li>
-              <li>打開右上角「開發人員模式」</li>
-              <li>點選「載入未封裝項目」，選擇專案內的 <code>extension/</code> 資料夾</li>
-              <li>開啟任意有 CC 字幕的 YouTube 影片或 Podcast 即可體驗</li>
+            <ol className="text-sm text-black/80 space-y-3 list-none">
+              <li>
+                <span className="font-bold text-black block">步驟一｜下載並解壓縮</span>
+                <span className="text-black/70">下載外掛壓縮檔，右鍵解壓縮成資料夾。</span>
+              </li>
+              <li>
+                <span className="font-bold text-black block">步驟二｜開啟擴充功能頁</span>
+                <span className="text-black/70">
+                  打開 Chrome，網址列輸入 <code>chrome://extensions</code>。
+                </span>
+              </li>
+              <li>
+                <span className="font-bold text-black block">步驟三｜載入外掛資料夾</span>
+                <span className="text-black/70">開啟右上「開發人員模式」，點「載入未封裝項目」。</span>
+              </li>
+              <li>
+                <span className="font-bold text-black block">步驟四｜開啟影片字幕</span>
+                <span className="text-black/70">打開有 CC 字幕的 YouTube 影片，字幕即自動變化。</span>
+              </li>
             </ol>
-            <button
-              type="button"
-              onClick={() => setDownloadModalOpen(false)}
-              className="w-full py-2.5 rounded-full bg-black text-white text-sm font-bold"
-            >
-              知道了
-            </button>
+            <div className="space-y-2 pt-1">
+              <a
+                href="/downloads/shys-youtube-extension.zip"
+                download="shys-youtube-extension.zip"
+                className="w-full py-2.5 rounded-full bg-black text-white text-sm font-bold flex items-center justify-center gap-2 hover:bg-black/85 transition"
+              >
+                <Download className="w-4 h-4" />
+                下載外掛（.zip）
+              </a>
+              <button
+                type="button"
+                onClick={() => setDownloadModalOpen(false)}
+                className="w-full py-2 rounded-full border border-black/20 text-black text-sm font-semibold hover:bg-black/5 transition"
+              >
+                關閉
+              </button>
+            </div>
           </div>
         </div>
       )}
