@@ -111,7 +111,7 @@
     host.style.position = 'absolute';
     host.style.inset = '0';
     host.style.pointerEvents = 'none';
-    host.style.zIndex = '35';
+    host.style.zIndex = '9999';
 
     shadowRoot = host.attachShadow({ mode: 'open' });
 
@@ -152,21 +152,21 @@
       .capsule {
         position: absolute;
         right: 14px;
-        top: 14px;
-        z-index: 40;
+        top: 56px;
+        z-index: 9999;
         display: flex;
         align-items: center;
         gap: 6px;
         padding: 5px 10px;
         border-radius: 999px;
-        background: rgba(17, 17, 17, 0.78);
-        border: 1px solid rgba(255, 255, 255, 0.2);
+        background: rgba(17, 17, 17, 0.85);
+        border: 1px solid rgba(255, 255, 255, 0.28);
         backdrop-filter: blur(8px);
         pointer-events: auto;
         font-family: "Noto Sans TC", system-ui, sans-serif;
         font-size: 11px;
         color: #ffffff;
-        opacity: 0.22;
+        opacity: 0.55;
         transition: opacity 180ms ease;
       }
       .capsule:hover, .capsule:focus-within {
@@ -248,9 +248,14 @@
     stageEl.appendChild(textEl);
     shadowRoot.appendChild(stageEl);
 
-    // 右上角自動半透明隱藏控制膠囊（不干擾底部字幕）
+    // 右上角控制膠囊（避開 YouTube 頂部按鈕並阻止點擊／拖曳穿透至播放器）
     const capsule = document.createElement('div');
     capsule.className = 'capsule';
+    ['click', 'dblclick', 'mousedown', 'pointerdown', 'touchstart', 'keydown'].forEach((evt) => {
+      capsule.addEventListener(evt, (e) => {
+        e.stopPropagation();
+      });
+    });
 
     togglePillEl = document.createElement('button');
     togglePillEl.type = 'button';
