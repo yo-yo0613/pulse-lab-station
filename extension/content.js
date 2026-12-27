@@ -1,14 +1,14 @@
 (() => {
   'use strict';
 
-  const SVG_NS = 'http://www.w3.org/2000/svg';
   const sourceMap = new WeakMap();
   const analyserMap = new WeakMap();
+  const attachedVideos = new WeakSet();
 
   let audioCtx = null;
   let matsEnabled = true;
-  let themeMode = 'mono'; // 'mono' | 'amber'
-  let sensitivity = 1.0; // 0.6 .. 1.8
+  let dramaMode = 'demo'; // 'demo' (強烈對比) | 'balanced' (平衡)
+  let sensitivity = 1.15; // 0.6 .. 1.8
   let manualBurstUntil = 0;
 
   const Core = globalThis.MatsCaptionCore;
@@ -18,35 +18,238 @@
   }
   const selfNormalizer = Core.createSelfNormalizer(240);
   let spikeTriggeredAtMs = null;
-  let lastBurstTargetSpan = null;
-  let activeBurstScale = 5;
-  const SPIKE_TIMING = { attackMs: 70, holdMs: 200, releaseMs: 240 };
+  const SPIKE_TIMING = { attackMs: 65, holdMs: 240, releaseMs: 260 };
 
+  // 逐字狀態（與 Demo 純白 Canvas 2D 引擎同級參數）
   let currentCaptionText = '';
   let charSpans = [];
-  let charLocked = [];
+  let charStates = [];
   let cursorFloat = 0;
   let lastTickMs = performance.now();
-
   let peakCountInLine = 0;
+  let sustainedHighSec = 0;
+  let canvasCssWidth = 960;
+  let canvasCssHeight = 220;
 
   let playerEl = null;
   let videoEl = null;
   let shadowRoot = null;
   let stageEl = null;
+  let canvasEl = null;
+  let canvasCtx = null;
   let textEl = null;
-  let spikeSvgEl = null;
-  let dispMapEl = null;
   let togglePillEl = null;
+  let modeBtnEl = null;
   let burstBtnEl = null;
-  let themeBtnEl = null;
   let sensInputEl = null;
   let captionObserver = null;
   let resizeObserver = null;
   let rafId = null;
 
+  // --- 純白 Canvas 2D 特效核心（移植自 src/core/shysCanvasRenderer.ts，含 LRU 快取與單例暫存畫布）---
+  const MAX_GLYPH_CACHE = 48;
+  const glyphCache = new Map();
+  const angCache = new Map();
+  const fxCanvas = document.createElement('canvas');
+
   function clamp(val, min, max) {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return min;
     return Math.max(min, Math.min(max, val));
+  }
+
+  function shysRnd(n) {
+    const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+    return x - Math.floor(x);
+  }
+
+  function shysEase(p) {
+    const t = clamp(p, 0, 1);
+    return 1 - Math.pow(1 - t, 3);
+  }
+
+  function getGlyphMask(ch, size, weight) {
+    const qSize = Math.round(size / 2) * 2;
+    const key = `${ch}|${qSize}|${weight}`;
+    const existing = glyphCache.get(key);
+    if (existing) {
+      glyphCache.delete(key);
+      glyphCache.set(key, existing);
+      return existing;
+    }
+
+    const w = Math.max(8, Math.ceil(qSize * 2));
+    const h = w;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const x = c.getContext('2d', { willReadFrequently: true });
+    const a = new Uint8ClampedArray(w * h);
+    if (x) {
+      x.font = `${weight} ${qSize}px "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif`;
+      x.textAlign = 'center';
+      x.textBaseline = 'middle';
+      x.fillStyle = '#FFFFFF';
+      x.fillText(ch, w / 2, h / 2 + qSize * 0.05);
+      const d = x.getImageData(0, 0, w, h).data;
+      for (let i = 0; i < w * h; i++) a[i] = d[i * 4 + 3];
+    }
+
+    const mask = { w, h, a };
+    glyphCache.set(key, mask);
+    while (glyphCache.size > MAX_GLYPH_CACHE) {
+      const oldest = glyphCache.keys().next().value;
+      if (oldest !== undefined) glyphCache.delete(oldest);
+      else break;
+    }
+    return mask;
+  }
+
+  function getAngleTable(W) {
+    const cached = angCache.get(W);
+    if (cached) return cached;
+    const cx = W / 2;
+    const t = new Int16Array(W * W);
+    for (let y = 0; y < W; y++) {
+      for (let X = 0; X < W; X++) {
+        const dx = X - cx;
+        const dy = y - cx;
+        t[y * W + X] = (((Math.atan2(dy, dx) / (2 * Math.PI)) * 360 + 360) % 360) | 0;
+      }
+    }
+    angCache.set(W, t);
+    if (angCache.size > 12) {
+      const oldest = angCache.keys().next().value;
+      if (oldest !== undefined) angCache.delete(oldest);
+    }
+    return t;
+  }
+
+  function drawSpikyGlyph(cv, ch, size, weight, amt, T, seed) {
+    const g = getGlyphMask(ch, size, weight);
+    const { w: gw, h: gh, a } = g;
+    const W = Math.max(12, Math.ceil(size * 2.9));
+    const cx = W / 2;
+    if (cv.width !== W || cv.height !== W) {
+      cv.width = W;
+      cv.height = W;
+    }
+    const x = cv.getContext('2d');
+    if (!x) return { w: W, h: W };
+
+    const ang = getAngleTable(W);
+    const N = 360;
+    const tab = new Float32Array(N);
+    const fr = Math.floor(T * 20);
+    for (let j = 0; j < 28; j++) {
+      const c0 = Math.round(shysRnd(seed * 31 + j) * N);
+      const h = 0.32 + 0.68 * shysRnd(seed * 17 + j * 5 + fr * 3);
+      const wd = 2 + shysRnd(seed + j * 9) * 3.5;
+      for (let o = -Math.ceil(wd); o <= Math.ceil(wd); o++) {
+        const v = h * Math.pow(Math.max(0, 1 - Math.abs(o) / wd), 1.4);
+        const k = (c0 + o + N * 2) % N;
+        if (v > tab[k]) tab[k] = v;
+      }
+    }
+
+    const out = x.createImageData(W, W);
+    const o = out.data;
+    const hx = gw / 2;
+    const hy = gh / 2;
+    for (let y = 0; y < W; y++) {
+      for (let X = 0; X < W; X++) {
+        const s = 1 + amt * tab[ang[y * W + X]];
+        const ix = Math.round(hx + (X - cx) / s);
+        const iy = Math.round(hy + (y - cx) / s);
+        let al = 0;
+        if (ix >= 0 && iy >= 0 && ix < gw && iy < gh) al = a[iy * gw + ix];
+        const k = (y * W + X) * 4;
+        o[k] = 255;
+        o[k + 1] = 255;
+        o[k + 2] = 255;
+        o[k + 3] = al;
+      }
+    }
+    x.putImageData(out, 0, 0);
+    return { w: W, h: W };
+  }
+
+  function drawRippleGlyph(cv, ch, size, weight, amt, T) {
+    const g = getGlyphMask(ch, size, weight);
+    const { w, h, a } = g;
+    if (cv.width !== w || cv.height !== h) {
+      cv.width = w;
+      cv.height = h;
+    }
+    const x = cv.getContext('2d');
+    if (!x) return { w, h };
+
+    const out = x.createImageData(w, h);
+    const o = out.data;
+    const fr = Math.floor(T * 20);
+    const dxr = new Float32Array(h);
+    for (let y = 0; y < h; y++) {
+      dxr[y] = amt * (Math.sin(y * 0.45 + fr * 1.9) * 0.6 + (shysRnd(y * 3.1 + fr) - 0.5) * 0.9);
+    }
+    for (let y = 0; y < h; y++) {
+      for (let X = 0; X < w; X++) {
+        const sx = Math.round(X + dxr[y]);
+        const sy = Math.round(y + amt * 0.7 * Math.sin(X * 0.5 + fr * 1.5));
+        let al = 0;
+        if (sx >= 0 && sy >= 0 && sx < w && sy < h) al = a[sy * w + sx];
+        const k = (y * w + X) * 4;
+        o[k] = 255;
+        o[k + 1] = 255;
+        o[k + 2] = 255;
+        o[k + 3] = al;
+      }
+    }
+    x.putImageData(out, 0, 0);
+    return { w, h };
+  }
+
+  function drawBulgeGlyph(cv, ch, size, weight, amt) {
+    const g = getGlyphMask(ch, size, weight);
+    const { w, h, a } = g;
+    if (cv.width !== w || cv.height !== h) {
+      cv.width = w;
+      cv.height = h;
+    }
+    const x = cv.getContext('2d');
+    if (!x) return { w, h };
+
+    const out = x.createImageData(w, h);
+    const o = out.data;
+    const cx = w / 2;
+    const cy = h / 2 + size * 0.04;
+    const R0 = size * 0.62;
+    for (let y = 0; y < h; y++) {
+      for (let X = 0; X < w; X++) {
+        const dx = X - cx;
+        const dy = y - cy;
+        const r = Math.sqrt(dx * dx + dy * dy) / R0;
+        const f = r < 1 ? 1 - amt * (1 - r * r) : 1;
+        const sx = cx + dx * f;
+        const sy = cy + dy * f;
+        const x0 = Math.floor(sx);
+        const y0 = Math.floor(sy);
+        const fx = sx - x0;
+        const fy = sy - y0;
+        let al = 0;
+        if (x0 >= 0 && y0 >= 0 && x0 < w - 1 && y0 < h - 1) {
+          const i0 = y0 * w + x0;
+          al =
+            (a[i0] * (1 - fx) + a[i0 + 1] * fx) * (1 - fy) +
+            (a[i0 + w] * (1 - fx) + a[i0 + w + 1] * fx) * fy;
+        }
+        const k = (y * w + X) * 4;
+        o[k] = 255;
+        o[k + 1] = 255;
+        o[k + 2] = 255;
+        o[k + 3] = al;
+      }
+    }
+    x.putImageData(out, 0, 0);
+    return { w, h };
   }
 
   function ensureHeadFontStyle() {
@@ -77,7 +280,7 @@
         const src = audioCtx.createMediaElementSource(video);
         const analyser = audioCtx.createAnalyser();
         analyser.fftSize = 1024;
-        analyser.smoothingTimeConstant = 0.42;
+        analyser.smoothingTimeConstant = 0.35;
         src.connect(analyser);
         src.connect(audioCtx.destination);
         sourceMap.set(video, src);
@@ -90,17 +293,21 @@
     }
   }
 
-  function buildSpikePoints() {
-    const pts = [];
-    const spikes = 28;
-    for (let i = 0; i < spikes * 2; i++) {
-      const angle = (i / (spikes * 2)) * Math.PI * 2;
-      const isOuter = i % 2 === 0;
-      const rX = isOuter ? (i % 4 === 0 ? 112 : 88) : 46;
-      const rY = isOuter ? (i % 4 === 0 ? 48 : 36) : 20;
-      pts.push(`${(Math.cos(angle) * rX).toFixed(1)},${(Math.sin(angle) * rY).toFixed(1)}`);
+  function syncCanvasSize(playerWidth) {
+    if (!canvasEl) return;
+    const cssW = clamp(Math.round(playerWidth * 0.92), 320, 1440);
+    const cssH = clamp(Math.round(playerWidth * 0.24), 140, 260);
+    canvasCssWidth = cssW;
+    canvasCssHeight = cssH;
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const targetW = Math.round(cssW * dpr);
+    const targetH = Math.round(cssH * dpr);
+    if (canvasEl.width !== targetW || canvasEl.height !== targetH) {
+      canvasEl.width = targetW;
+      canvasEl.height = targetH;
     }
-    return pts.join(' ');
+    canvasEl.style.width = `${cssW}px`;
+    canvasEl.style.height = `${cssH}px`;
   }
 
   function mountOverlay(player) {
@@ -119,35 +326,28 @@
     style.textContent = `
       .stage {
         position: absolute;
-        left: 6%;
-        right: 6%;
-        bottom: 12%;
+        left: 4%;
+        right: 4%;
+        bottom: 9%;
         display: flex;
         flex-direction: column;
         align-items: center;
-        justify-content: center;
+        justify-content: flex-end;
         pointer-events: none;
         overflow: visible;
       }
-      .text-wrap {
-        position: relative;
-        z-index: 2;
-        max-width: 90%;
-        padding: 10px 18px;
-        text-align: center;
-        font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
-        font-weight: 700;
-        line-height: 1.5;
-        color: #ffffff;
-        text-shadow: 0 3px 14px rgba(0, 0, 0, 0.9);
-        word-break: break-word;
+      .mats-canvas {
+        display: block;
+        pointer-events: none;
+        filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.92)) drop-shadow(0 0 8px rgba(0, 0, 0, 0.72));
       }
-      .ch {
-        display: inline-block;
-        margin: 0 1.5px;
-        transform-origin: center center;
-        will-change: transform, font-weight, color, filter;
-        transition: transform 90ms ease-out, color 100ms ease;
+      .sr-text-wrap {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        opacity: 0;
+        pointer-events: none;
       }
       .capsule {
         position: absolute;
@@ -187,7 +387,7 @@
         color: #111111;
       }
       .capsule input[type="range"] {
-        width: 52px;
+        width: 56px;
         accent-color: #ffffff;
         cursor: pointer;
       }
@@ -197,58 +397,20 @@
     stageEl = document.createElement('div');
     stageEl.className = 'stage';
 
-    spikeSvgEl = document.createElementNS(SVG_NS, 'svg');
-    spikeSvgEl.setAttribute('viewBox', '-135 -68 270 136');
-    spikeSvgEl.style.position = 'absolute';
-    spikeSvgEl.style.width = '280px';
-    spikeSvgEl.style.height = '115px';
-    spikeSvgEl.style.overflow = 'visible';
-    spikeSvgEl.style.pointerEvents = 'none';
-    spikeSvgEl.style.opacity = '0';
-    spikeSvgEl.style.transition = 'opacity 100ms ease-out, transform 120ms cubic-bezier(0.22, 1, 0.36, 1)';
+    canvasEl = document.createElement('canvas');
+    canvasEl.className = 'mats-canvas';
+    canvasCtx = canvasEl.getContext('2d');
+    syncCanvasSize(player.clientWidth || 960);
 
-    const defs = document.createElementNS(SVG_NS, 'defs');
-    const filter = document.createElementNS(SVG_NS, 'filter');
-    filter.setAttribute('id', 'mats-yt-impulse');
-    filter.setAttribute('x', '-20%');
-    filter.setAttribute('y', '-20%');
-    filter.setAttribute('width', '140%');
-    filter.setAttribute('height', '140%');
-
-    const turb = document.createElementNS(SVG_NS, 'feTurbulence');
-    turb.setAttribute('type', 'fractalNoise');
-    turb.setAttribute('baseFrequency', '0.05 0.18');
-    turb.setAttribute('numOctaves', '2');
-    turb.setAttribute('seed', '7');
-    turb.setAttribute('result', 'noise');
-
-    dispMapEl = document.createElementNS(SVG_NS, 'feDisplacementMap');
-    dispMapEl.setAttribute('in', 'SourceGraphic');
-    dispMapEl.setAttribute('in2', 'noise');
-    dispMapEl.setAttribute('scale', '0');
-    dispMapEl.setAttribute('xChannelSelector', 'R');
-    dispMapEl.setAttribute('yChannelSelector', 'G');
-
-    filter.appendChild(turb);
-    filter.appendChild(dispMapEl);
-    defs.appendChild(filter);
-    spikeSvgEl.appendChild(defs);
-
-    const poly = document.createElementNS(SVG_NS, 'polygon');
-    poly.setAttribute('points', buildSpikePoints());
-    poly.setAttribute('fill', 'rgba(245, 166, 35, 0.18)');
-    poly.setAttribute('stroke', 'rgba(245, 166, 35, 0.65)');
-    poly.setAttribute('stroke-width', '1.2');
-    spikeSvgEl.appendChild(poly);
-
+    // 保留無障礙與自動化 DOM 同步節點（.ch）
     textEl = document.createElement('div');
-    textEl.className = 'text-wrap';
+    textEl.className = 'sr-text-wrap';
 
-    stageEl.appendChild(spikeSvgEl);
+    stageEl.appendChild(canvasEl);
     stageEl.appendChild(textEl);
     shadowRoot.appendChild(stageEl);
 
-    // 右上角控制膠囊（避開 YouTube 頂部按鈕並阻止點擊／拖曳穿透至播放器）
+    // 右上角純白控制膠囊（避開 YouTube 頂部按鈕並阻止點擊／拖曳穿透至播放器）
     const capsule = document.createElement('div');
     capsule.className = 'capsule';
     ['click', 'dblclick', 'mousedown', 'pointerdown', 'touchstart', 'keydown'].forEach((evt) => {
@@ -267,12 +429,14 @@
       syncEnabledClass();
     });
 
-    themeBtnEl = document.createElement('button');
-    themeBtnEl.type = 'button';
-    themeBtnEl.textContent = '琥珀金';
-    themeBtnEl.addEventListener('click', () => {
-      themeMode = themeMode === 'amber' ? 'mono' : 'amber';
-      themeBtnEl.textContent = themeMode === 'amber' ? '琥珀金' : '極簡白';
+    modeBtnEl = document.createElement('button');
+    modeBtnEl.type = 'button';
+    modeBtnEl.textContent = 'Demo強效';
+    modeBtnEl.className = 'active';
+    modeBtnEl.addEventListener('click', () => {
+      dramaMode = dramaMode === 'demo' ? 'balanced' : 'demo';
+      modeBtnEl.textContent = dramaMode === 'demo' ? 'Demo強效' : '平衡模式';
+      modeBtnEl.className = dramaMode === 'demo' ? 'active' : '';
     });
 
     sensInputEl = document.createElement('input');
@@ -283,7 +447,7 @@
     sensInputEl.value = String(sensitivity);
     sensInputEl.title = '動態敏感度';
     sensInputEl.addEventListener('input', (e) => {
-      sensitivity = parseFloat(e.target.value) || 1.0;
+      sensitivity = parseFloat(e.target.value) || 1.15;
     });
 
     burstBtnEl = document.createElement('button');
@@ -291,14 +455,32 @@
     burstBtnEl.textContent = '💥 測試爆炸';
     burstBtnEl.addEventListener('click', () => {
       if (videoEl) ensureAudioConnected(videoEl);
-      manualBurstUntil = performance.now() + 450;
+      manualBurstUntil = performance.now() + 900;
+      spikeTriggeredAtMs = performance.now();
       if (!currentCaptionText) {
-        rebuildCharSpans('我真的不想再聽一遍了！');
+        rebuildCharSpans('我真的不想再說第二遍了！');
+      }
+      // 立即為最後 2 個實字賦予 Demo 級尖刺＋拉長預覽
+      let tagged = 0;
+      for (let i = charStates.length - 1; i >= 0 && tagged < 2; i--) {
+        const st = charStates[i];
+        if (!st || !st.ch.trim() || /[，。！？、,.!?]/.test(st.ch)) continue;
+        st.locked = true;
+        st.bornAt = performance.now();
+        st.sizeMul = tagged === 0 ? 1.62 : 1.48;
+        st.sx = tagged === 0 ? 1.75 : 1.15;
+        st.weight = 900;
+        st.yOff = -10;
+        st.rot = tagged === 0 ? 4 : -6;
+        st.fx = 'spiky';
+        st.fxAmt = 0.72;
+        st.alpha = 1;
+        tagged += 1;
       }
     });
 
     capsule.appendChild(togglePillEl);
-    capsule.appendChild(themeBtnEl);
+    capsule.appendChild(modeBtnEl);
     capsule.appendChild(sensInputEl);
     capsule.appendChild(burstBtnEl);
     shadowRoot.appendChild(capsule);
@@ -307,12 +489,30 @@
     syncEnabledClass();
   }
 
+  function createDefaultCharState(ch, idx) {
+    return {
+      ch,
+      idx,
+      locked: false,
+      bornAt: performance.now(),
+      sizeMul: 0.94,
+      sx: 1.0,
+      weight: 500,
+      yOff: 0,
+      rot: 0,
+      alpha: 0.92,
+      blur: 0,
+      fx: 'none', // 'none' | 'spiky' | 'ripple' | 'bulge'
+      fxAmt: 0,
+    };
+  }
+
   function rebuildCharSpans(text) {
     if (!textEl) return;
     while (textEl.firstChild) {
       textEl.removeChild(textEl.firstChild);
     }
-    const chars = Array.from(text.length > 28 ? text.slice(-28) : text);
+    const chars = Array.from(text.length > 24 ? text.slice(-24) : text);
     charSpans = chars.map((ch) => {
       const span = document.createElement('span');
       span.className = 'ch';
@@ -320,9 +520,10 @@
       textEl.appendChild(span);
       return span;
     });
-    charLocked = new Array(chars.length).fill(false);
+    charStates = chars.map((ch, idx) => createDefaultCharState(ch, idx));
     cursorFloat = 0;
     peakCountInLine = 0;
+    sustainedHighSec = 0;
   }
 
   function syncEnabledClass() {
@@ -357,7 +558,7 @@
       .join(' ')
       .trim();
 
-    const diff = Core.diffCaptionUpdate(currentCaptionText, joined, 28);
+    const diff = Core.diffCaptionUpdate(currentCaptionText, joined, 24);
     if (diff.kind === 'noop') return;
     if (diff.kind === 'append') {
       Array.from(diff.appended).forEach((ch) => {
@@ -366,7 +567,7 @@
         span.textContent = ch === ' ' ? '\u00A0' : ch;
         textEl.appendChild(span);
         charSpans.push(span);
-        charLocked.push(false);
+        charStates.push(createDefaultCharState(ch, charStates.length));
       });
       currentCaptionText = diff.text;
       return;
@@ -376,9 +577,93 @@
     rebuildCharSpans(diff.text);
   }
 
+  function renderCanvasStage(now, spikeEnv) {
+    if (!canvasCtx || !canvasEl) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const W = canvasCssWidth;
+    const H = canvasCssHeight;
+
+    canvasCtx.save();
+    canvasCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    canvasCtx.clearRect(0, 0, W, H);
+
+    if (!matsEnabled || charStates.length === 0) {
+      canvasCtx.restore();
+      return;
+    }
+
+    const baseSize = clamp(Math.round(W * 0.044), 26, 52);
+    const isDemo = dramaMode === 'demo';
+    const maxLineW = W * 0.92;
+
+    // 預先量測每個字的實際寬度（套用 sizeMul 與 sx 橫向拉長），確保不撞字且置中
+    const items = charStates.map((st) => {
+      const sz = clamp(Math.round(baseSize * st.sizeMul), 20, isDemo ? 94 : 68);
+      const w = st.ch === ' ' ? sz * 0.35 : sz * st.sx + (st.fx === 'spiky' ? sz * 0.22 : 4);
+      return { st, sz, w };
+    });
+
+    const totalW = items.reduce((acc, it) => acc + it.w, 0);
+    const fitScale = totalW > maxLineW ? maxLineW / totalW : 1;
+    let curX = (W - totalW * fitScale) / 2;
+    const baseY = H * 0.64;
+    const T = now / 1000;
+
+    for (let i = 0; i < items.length; i++) {
+      const { st, sz, w } = items[i];
+      const drawW = w * fitScale;
+      const drawSz = Math.max(18, sz * fitScale);
+      const cx = curX + drawW / 2;
+      curX += drawW;
+
+      if (!st.ch.trim()) continue;
+
+      const age = (now - st.bornAt) / 1000;
+      const pop = shysEase(age / 0.14);
+      const enterY = (1 - pop) * 14;
+      const cy = baseY + st.yOff * fitScale + enterY;
+
+      canvasCtx.save();
+      canvasCtx.translate(cx, cy);
+      if (st.rot !== 0) {
+        canvasCtx.rotate((st.rot * Math.PI) / 180);
+      }
+
+      const burstBoost = st.fx === 'spiky' && spikeEnv.active ? 1 + 0.12 * spikeEnv.amplitude : 1;
+      canvasCtx.scale(st.sx * burstBoost, burstBoost);
+      canvasCtx.globalAlpha = clamp(st.alpha * (0.35 + 0.65 * pop), 0.25, 1);
+
+      if (st.fx === 'spiky') {
+        const amt = clamp(st.fxAmt * (spikeEnv.active ? 0.85 + 0.45 * spikeEnv.amplitude : 0.72), 0.3, 0.95);
+        const dim = drawSpikyGlyph(fxCanvas, st.ch, drawSz, st.weight, amt, T, st.idx + 3);
+        canvasCtx.drawImage(fxCanvas, -dim.w / 2, -dim.h / 2);
+      } else if (st.fx === 'ripple') {
+        const dim = drawRippleGlyph(fxCanvas, st.ch, drawSz, st.weight, clamp(st.fxAmt, 1.5, 4.5), T);
+        canvasCtx.drawImage(fxCanvas, -dim.w / 2, -dim.h / 2);
+      } else if (st.fx === 'bulge') {
+        const dim = drawBulgeGlyph(fxCanvas, st.ch, drawSz, st.weight, clamp(st.fxAmt, 0.25, 0.65));
+        canvasCtx.drawImage(fxCanvas, -dim.w / 2, -dim.h / 2);
+      } else {
+        if (st.blur > 0.2) {
+          canvasCtx.filter = `blur(${st.blur.toFixed(1)}px)`;
+        }
+        canvasCtx.font = `${st.weight} ${drawSz.toFixed(1)}px "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif`;
+        canvasCtx.textAlign = 'center';
+        canvasCtx.textBaseline = 'middle';
+        canvasCtx.fillStyle = '#FFFFFF';
+        canvasCtx.fillText(st.ch, 0, drawSz * 0.04);
+      }
+
+      canvasCtx.restore();
+    }
+
+    canvasCtx.restore();
+  }
+
   function startRenderLoop() {
     if (rafId !== null) cancelAnimationFrame(rafId);
     const waveBuf = new Uint8Array(512);
+    const freqBuf = new Uint8Array(512);
 
     const tick = () => {
       const now = performance.now();
@@ -395,9 +680,15 @@
       }
       if (stageEl) stageEl.style.opacity = '1';
 
-      if (matsEnabled && textEl && videoEl && charSpans.length > 0) {
+      const spikeEnv = Core.evaluateSpikeEnvelope(spikeTriggeredAtMs, now, SPIKE_TIMING);
+      if (!spikeEnv.active) {
+        spikeTriggeredAtMs = null;
+      }
+
+      if (matsEnabled && videoEl && charStates.length > 0) {
         const isManualBurst = now < manualBurstUntil;
         let rms = 0;
+        let highFreqRatio = 0;
 
         const analyser = analyserMap.get(videoEl);
         if (analyser && !videoEl.paused) {
@@ -408,76 +699,103 @@
             sumSq += v * v;
           }
           rms = Math.sqrt(sumSq / waveBuf.length);
+
+          analyser.getByteFrequencyData(freqBuf);
+          let lowSum = 0;
+          let highSum = 0;
+          for (let i = 4; i < 48; i++) lowSum += freqBuf[i];
+          for (let i = 48; i < 180; i++) highSum += freqBuf[i];
+          highFreqRatio = highSum / (lowSum + highSum + 1);
         }
 
-        const isVoiced = rms > 0.015 || isManualBurst;
+        const isVoiced = rms > 0.012 || isManualBurst;
         selfNormalizer.push(rms);
 
-        // 自行標準化：只跟講者過去 4 秒有聲平均比
         const avgRms = selfNormalizer.getAverage();
-        const ratio = isManualBurst ? 1.85 : (rms / avgRms) * sensitivity;
-        const normRel = clamp((ratio - 0.65) * 62, 0, 100);
+        const ratio = isManualBurst ? 1.95 : (rms / avgRms) * sensitivity;
+        const isDemo = dramaMode === 'demo';
+        const gain = isDemo ? 1.0 : 0.65;
+
+        if (ratio > 1.12 && isVoiced) {
+          sustainedHighSec = Math.min(2.0, sustainedHighSec + dtSec);
+        } else {
+          sustainedHighSec = Math.max(0, sustainedHighSec - dtSec * 1.8);
+        }
 
         if (isVoiced) {
-          const speedCps = charSpans.length > 18 ? 6.5 : 4.5;
-          cursorFloat = Math.min(charSpans.length - 1, cursorFloat + dtSec * speedCps);
+          const speedCps = charStates.length > 16 ? 7.0 : 5.0;
+          cursorFloat = Math.min(charStates.length - 1, cursorFloat + dtSec * speedCps);
         }
 
-        const activeIdx = clamp(Math.floor(cursorFloat), 0, charSpans.length - 1);
-        const targetSpan = charSpans[activeIdx];
-        const isFocalPeak = (isManualBurst || ratio > 1.38) && peakCountInLine < 2;
+        const activeIdx = clamp(Math.floor(cursorFloat), 0, charStates.length - 1);
+        const st = charStates[activeIdx];
 
-        if (targetSpan && !charLocked[activeIdx] && isVoiced) {
-          charLocked[activeIdx] = true;
-          const styleParams = Core.computeCharStyle(ratio, normRel, isFocalPeak);
-          targetSpan.style.fontWeight = String(styleParams.weight);
-          targetSpan.style.transform = `translate3d(0, ${styleParams.yOff.toFixed(1)}px, 0) scale(${styleParams.scale.toFixed(2)})`;
+        if (st && !st.locked && isVoiced) {
+          st.locked = true;
+          st.bornAt = now;
 
-          if (isFocalPeak) {
+          const isPunct = /[，。！？、,.!?…\s]/.test(st.ch);
+          const isPeak = !isPunct && (isManualBurst || ratio > 1.32) && peakCountInLine < 2;
+          const isSustained = !isPunct && sustainedHighSec > 0.24 && ratio > 1.08;
+          const isTense = !isPunct && highFreqRatio > 0.42 && ratio > 1.02;
+          const isQuiet = ratio < 0.85;
+
+          if (isPeak) {
             peakCountInLine += 1;
             spikeTriggeredAtMs = now;
-            activeBurstScale = isManualBurst ? 8 : 5;
-            if (lastBurstTargetSpan && lastBurstTargetSpan !== targetSpan && lastBurstTargetSpan.isConnected) {
-              lastBurstTargetSpan.style.filter = 'none';
-            }
-            lastBurstTargetSpan = targetSpan;
-            targetSpan.style.color = '#ffffff';
+            st.sizeMul = 1.42 + clamp((ratio - 1.25) * 0.45, 0, 0.34) * gain;
+            st.sx = isSustained ? 1.45 + 0.35 * gain : 1.08 + 0.14 * gain;
+            st.weight = 900;
+            st.yOff = -12 * gain;
+            st.rot = (shysRnd(activeIdx * 13 + 5) > 0.5 ? 1 : -1) * (5 + 4 * gain);
+            st.fx = 'spiky';
+            st.fxAmt = 0.58 + 0.24 * gain;
+            st.alpha = 1;
+          } else if (isSustained) {
+            st.sizeMul = 1.18 + 0.22 * gain;
+            st.sx = 1.42 + 0.42 * gain;
+            st.weight = 800;
+            st.yOff = -6 * gain;
+            st.rot = -4 * gain;
+            st.fx = isDemo && ratio > 1.2 ? 'bulge' : 'none';
+            st.fxAmt = 0.48;
+            st.alpha = 1;
+          } else if (isTense) {
+            st.sizeMul = 1.12 + 0.15 * gain;
+            st.sx = 0.92;
+            st.weight = 700;
+            st.yOff = -4 * gain;
+            st.rot = (shysRnd(activeIdx * 7) - 0.5) * 12 * gain;
+            st.fx = 'ripple';
+            st.fxAmt = 2.6 * gain;
+            st.alpha = 0.96;
+          } else if (isQuiet) {
+            st.sizeMul = 0.78;
+            st.sx = 0.88;
+            st.weight = 400;
+            st.yOff = 6;
+            st.rot = 0;
+            st.blur = highFreqRatio > 0.38 ? 1.2 : 0;
+            st.alpha = 0.72;
           } else {
-            targetSpan.style.color = '#ffffff';
-            targetSpan.style.filter = 'none';
-          }
-        }
-
-        // 完整 ADSR 生命週期（Attack -> Hold -> Release），絕不因單幀音量回落截斷特效
-        const env = Core.evaluateSpikeEnvelope(spikeTriggeredAtMs, now, SPIKE_TIMING);
-        if (env.active) {
-          dispMapEl?.setAttribute('scale', String(Math.round(activeBurstScale * env.amplitude)));
-          if (lastBurstTargetSpan && lastBurstTargetSpan.isConnected) {
-            lastBurstTargetSpan.style.filter = 'url(#mats-yt-impulse)';
-          }
-          if (spikeSvgEl) {
-            spikeSvgEl.style.opacity = String((0.8 * env.amplitude).toFixed(2));
-            spikeSvgEl.style.transform = `scale(${(0.75 + 0.25 * env.amplitude).toFixed(2)})`;
-          }
-        } else {
-          spikeTriggeredAtMs = null;
-          dispMapEl?.setAttribute('scale', '0');
-          if (lastBurstTargetSpan && lastBurstTargetSpan.isConnected) {
-            lastBurstTargetSpan.style.filter = 'none';
-            lastBurstTargetSpan = null;
-          }
-          if (spikeSvgEl) {
-            spikeSvgEl.style.opacity = '0';
+            // 一般語調起伏（明顯大於舊版，保留 Demo 節奏感）
+            const delta = clamp(ratio - 1.0, -0.3, 0.5);
+            st.sizeMul = clamp(1.0 + delta * 0.65 * gain, 0.84, 1.32);
+            st.sx = clamp(1.0 + delta * 0.45 * gain, 0.88, 1.26);
+            st.weight = ratio > 1.05 ? 700 : 500;
+            st.yOff = clamp(-delta * 18 * gain, -12, 8);
+            st.rot = delta > 0.12 ? -4 * gain : 0;
+            st.alpha = 0.96;
           }
         }
       }
+
+      renderCanvasStage(now, spikeEnv);
       rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
   }
-
-  const attachedVideos = new WeakSet();
 
   function initForPlayer() {
     const player = document.querySelector('.html5-video-player');
@@ -516,11 +834,8 @@
 
     if (resizeObserver) resizeObserver.disconnect();
     resizeObserver = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect?.width || 800;
-      if (textEl) {
-        const px = clamp(Math.round(w * 0.03), 16, 40);
-        textEl.style.fontSize = `${px}px`;
-      }
+      const w = entries[0]?.contentRect?.width || 960;
+      syncCanvasSize(w);
     });
     resizeObserver.observe(player);
 
@@ -543,7 +858,6 @@
     currentCaptionText = '';
     selfNormalizer.reset();
     spikeTriggeredAtMs = null;
-    lastBurstTargetSpan = null;
     rebuildCharSpans('');
     window.setTimeout(initForPlayer, 450);
   });
