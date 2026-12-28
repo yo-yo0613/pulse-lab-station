@@ -1,4 +1,10 @@
 const toggleBtn = document.getElementById('toggleBtn');
+const asrEngineSelect = document.getElementById('asrEngineSelect');
+const deepgramKeyInput = document.getElementById('deepgramKeyInput');
+const asrCaptureBtn = document.getElementById('asrCaptureBtn');
+const asrStatusText = document.getElementById('asrStatusText');
+
+let isCapturingCurrentTab = false;
 
 function renderState(enabled) {
   if (!toggleBtn) return;
@@ -6,9 +12,21 @@ function renderState(enabled) {
   toggleBtn.className = enabled ? '' : 'off';
 }
 
-chrome.storage.local.get({ matsEnabled: true }, (res) => {
-  renderState(Boolean(res.matsEnabled));
-});
+function renderAsrBtn(capturing) {
+  isCapturingCurrentTab = capturing;
+  if (!asrCaptureBtn) return;
+  asrCaptureBtn.textContent = capturing ? '停止無 CC 音訊捕捉' : '啟動無 CC 音訊捕捉（不靜音）';
+  asrCaptureBtn.className = capturing ? '' : 'off';
+}
+
+chrome.storage.local.get(
+  { matsEnabled: true, asrEngine: 'auto', deepgramApiKey: '' },
+  (res) => {
+    renderState(Boolean(res.matsEnabled));
+    if (asrEngineSelect) asrEngineSelect.value = res.asrEngine || 'auto';
+    if (deepgramKeyInput) deepgramKeyInput.value = res.deepgramApiKey || '';
+  }
+);
 
 toggleBtn?.addEventListener('click', () => {
   chrome.storage.local.get({ matsEnabled: true }, (res) => {
@@ -17,4 +35,70 @@ toggleBtn?.addEventListener('click', () => {
       renderState(next);
     });
   });
+});
+
+asrEngineSelect?.addEventListener('change', () => {
+  chrome.storage.local.set({ asrEngine: asrEngineSelect.value });
+});
+
+deepgramKeyInput?.addEventListener('change', () => {
+  chrome.storage.local.set({ deepgramApiKey: deepgramKeyInput.value.trim() });
+});
+
+async function getActiveTab() {
+  if (!chrome.tabs?.query) return null;
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tabs[0] || null;
+}
+
+void getActiveTab().then((tab) => {
+  if (!tab || typeof tab.id !== 'number') return;
+  chrome.runtime.sendMessage({ type: 'SHYS_GET_ASR_STATE' }, (res) => {
+    if (chrome.runtime.lastError) return;
+    const active = Boolean(res && res.activeCapturedTabId === tab.id);
+    renderAsrBtn(active);
+    if (active && asrStatusText) {
+      asrStatusText.textContent = '音訊捕捉中（原片保持出聲）';
+    }
+  });
+});
+
+asrCaptureBtn?.addEventListener('click', async () => {
+  const tab = await getActiveTab();
+  if (!tab || typeof tab.id !== 'number') {
+    if (asrStatusText) asrStatusText.textContent = '找不到目前分頁';
+    return;
+  }
+
+  if (isCapturingCurrentTab) {
+    chrome.runtime.sendMessage({ type: 'SHYS_STOP_ASR_CAPTURE', tabId: tab.id }, () => {
+      renderAsrBtn(false);
+      if (asrStatusText) asrStatusText.textContent = '已停止捕捉，恢復待機';
+    });
+    return;
+  }
+
+  if (asrStatusText) asrStatusText.textContent = '啟動 tabCapture 中…';
+  const asrConfig = {
+    engine: asrEngineSelect ? asrEngineSelect.value : 'auto',
+    apiKey: deepgramKeyInput ? deepgramKeyInput.value.trim() : '',
+  };
+  chrome.storage.local.set({ asrEngine: asrConfig.engine, deepgramApiKey: asrConfig.apiKey });
+
+  chrome.runtime.sendMessage(
+    { type: 'SHYS_START_ASR_CAPTURE', tabId: tab.id, asrConfig },
+    (res) => {
+      if (chrome.runtime.lastError || !res || !res.ok) {
+        renderAsrBtn(false);
+        if (asrStatusText) {
+          asrStatusText.textContent = `捕捉失敗（不影響 CC）：${
+            chrome.runtime.lastError?.message || res?.error || '請確認位於 YouTube 觀看頁'
+          }`;
+        }
+        return;
+      }
+      renderAsrBtn(true);
+      if (asrStatusText) asrStatusText.textContent = '音訊捕捉已啟動（原片保持出聲）';
+    }
+  );
 });

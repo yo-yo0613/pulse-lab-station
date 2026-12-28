@@ -15,6 +15,7 @@ scratch/
 coverage/
 playwright-report/
 test-results/
+extension/vendor/
 
 # Editor directories and files
 .vscode/*

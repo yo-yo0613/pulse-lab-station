@@ -18,6 +18,7 @@
     "test:stress": "playwright test tests/stress --project=chromium-granted",
     "test:performance": "playwright test tests/performance --project=chromium-granted",
     "security:audit": "npm audit --audit-level=high",
+    "sync:ext-vendor": "node scripts/sync-extension-vendor.mjs",
     "verify": "npm run lint && npm run typecheck && npm run format:check && npm run test:unit && npm run test:integration && npm run build",
     "verify:full": "npm run verify && npm run test:coverage && npm run test:e2e && npm run test:stress && npm run test:performance && npm run security:audit",
     "preview": "vite preview"
@@ -34,6 +35,7 @@
     "tailwind-merge": "^3.7.0"
   },
   "devDependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "@playwright/test": "^1.66.1",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",

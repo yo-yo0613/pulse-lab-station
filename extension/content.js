@@ -12,21 +12,30 @@
   let manualBurstUntil = 0;
 
   const Core = globalThis.MatsCaptionCore;
+  const Sync = globalThis.ShysAcousticSync || null;
   if (!Core) {
     console.warn('[SHYS-YT] MatsCaptionCore failed to load; aborting overlay init.');
     return;
   }
   const selfNormalizer = Core.createSelfNormalizer(240);
+  const acousticRing = Sync ? Sync.createAcousticRingBuffer(5000) : null;
   let spikeTriggeredAtMs = null;
+  let asrActive = false;
+  let asrStreamStartEpochMs = null;
+  let asrStatusBadgeEl = null;
+  let noCcElapsedSec = 0;
   const SPIKE_TIMING = { attackMs: 65, holdMs: 240, releaseMs: 260 };
 
   // 逐字狀態（與 Demo 純白 Canvas 2D 引擎同級參數）
   let currentCaptionText = '';
+  let lastCaptionSource = 'none'; // 'cc' | 'asr' | 'none'
   let charSpans = [];
   let charStates = [];
   let cursorFloat = 0;
   let lastTickMs = performance.now();
   let peakCountInLine = 0;
+  let stretchCountInLine = 0;
+  let tenseCountInLine = 0;
   let sustainedHighSec = 0;
   let canvasCssWidth = 960;
   let canvasCssHeight = 220;
@@ -339,7 +348,12 @@
       .mats-canvas {
         display: block;
         pointer-events: none;
-        filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.92)) drop-shadow(0 0 8px rgba(0, 0, 0, 0.72));
+        filter:
+          drop-shadow(1.5px 0 0 #000000)
+          drop-shadow(-1.5px 0 0 #000000)
+          drop-shadow(0 1.5px 0 #000000)
+          drop-shadow(0 -1.5px 0 #000000)
+          drop-shadow(0 3px 6px rgba(0, 0, 0, 0.85));
       }
       .sr-text-wrap {
         position: absolute;
@@ -425,7 +439,11 @@
     togglePillEl.className = 'active';
     togglePillEl.addEventListener('click', () => {
       matsEnabled = !matsEnabled;
-      globalThis.chrome?.storage?.local?.set({ matsEnabled });
+      try {
+        globalThis.chrome?.storage?.local?.set({ matsEnabled });
+      } catch {
+        // 擴充功能剛重新載入且分頁尚未 F5 時略過
+      }
       syncEnabledClass();
     });
 
@@ -479,10 +497,21 @@
       }
     });
 
+    asrStatusBadgeEl = document.createElement('span');
+    asrStatusBadgeEl.style.fontSize = '10px';
+    asrStatusBadgeEl.style.opacity = '0.85';
+    asrStatusBadgeEl.style.marginLeft = '2px';
+    asrStatusBadgeEl.style.maxWidth = '170px';
+    asrStatusBadgeEl.style.overflow = 'hidden';
+    asrStatusBadgeEl.style.textOverflow = 'ellipsis';
+    asrStatusBadgeEl.style.whiteSpace = 'nowrap';
+    asrStatusBadgeEl.style.display = 'none';
+
     capsule.appendChild(togglePillEl);
     capsule.appendChild(modeBtnEl);
     capsule.appendChild(sensInputEl);
     capsule.appendChild(burstBtnEl);
+    capsule.appendChild(asrStatusBadgeEl);
     shadowRoot.appendChild(capsule);
 
     player.appendChild(host);
@@ -512,7 +541,7 @@
     while (textEl.firstChild) {
       textEl.removeChild(textEl.firstChild);
     }
-    const chars = Array.from(text.length > 24 ? text.slice(-24) : text);
+    const chars = Array.from(text.length > 14 ? text.slice(-14) : text);
     charSpans = chars.map((ch) => {
       const span = document.createElement('span');
       span.className = 'ch';
@@ -523,6 +552,8 @@
     charStates = chars.map((ch, idx) => createDefaultCharState(ch, idx));
     cursorFloat = 0;
     peakCountInLine = 0;
+    stretchCountInLine = 0;
+    tenseCountInLine = 0;
     sustainedHighSec = 0;
   }
 
@@ -546,8 +577,10 @@
     if (!playerEl || !textEl) return;
     const segments = playerEl.querySelectorAll('.ytp-caption-segment');
     if (!segments || segments.length === 0) {
-      if (performance.now() > manualBurstUntil && currentCaptionText) {
+      // 僅在目前字幕確實來自 CC Mode 時才清空；絕不讓空的 CC DOM 清空 ASR AI 字幕
+      if (lastCaptionSource === 'cc' && !asrActive && performance.now() > manualBurstUntil && currentCaptionText) {
         currentCaptionText = '';
+        lastCaptionSource = 'none';
         rebuildCharSpans('');
       }
       return;
@@ -558,8 +591,9 @@
       .join(' ')
       .trim();
 
-    const diff = Core.diffCaptionUpdate(currentCaptionText, joined, 24);
+    const diff = Core.diffCaptionUpdate(currentCaptionText, joined, 14);
     if (diff.kind === 'noop') return;
+    lastCaptionSource = 'cc';
     if (diff.kind === 'append') {
       Array.from(diff.appended).forEach((ch) => {
         const span = document.createElement('span');
@@ -592,21 +626,22 @@
       return;
     }
 
-    const baseSize = clamp(Math.round(W * 0.044), 26, 52);
+    const baseSize = clamp(Math.round(W * 0.038), 24, 44);
     const isDemo = dramaMode === 'demo';
-    const maxLineW = W * 0.92;
+    const maxLineW = W * 0.88;
 
-    // 預先量測每個字的實際寬度（套用 sizeMul 與 sx 橫向拉長），確保不撞字且置中
+    // 預先量測每個字的實際寬度（spiky 預留 0.42x 左右呼吸空間防撞字）
     const items = charStates.map((st) => {
-      const sz = clamp(Math.round(baseSize * st.sizeMul), 20, isDemo ? 94 : 68);
-      const w = st.ch === ' ' ? sz * 0.35 : sz * st.sx + (st.fx === 'spiky' ? sz * 0.22 : 4);
+      const sz = clamp(Math.round(baseSize * st.sizeMul), 20, isDemo ? 74 : 58);
+      const w = st.ch === ' ' ? sz * 0.35 : sz * st.sx + (st.fx === 'spiky' ? sz * 0.42 : 6);
       return { st, sz, w };
     });
 
     const totalW = items.reduce((acc, it) => acc + it.w, 0);
     const fitScale = totalW > maxLineW ? maxLineW / totalW : 1;
-    let curX = (W - totalW * fitScale) / 2;
-    const baseY = H * 0.64;
+    const renderedW = totalW * fitScale;
+    let curX = (W - renderedW) / 2;
+    const baseY = H * 0.68;
     const T = now / 1000;
 
     for (let i = 0; i < items.length; i++) {
@@ -650,6 +685,12 @@
         canvasCtx.font = `${st.weight} ${drawSz.toFixed(1)}px "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif`;
         canvasCtx.textAlign = 'center';
         canvasCtx.textBaseline = 'middle';
+        // 純白文字＋清晰黑色圓角粗外框（無黑底塊）
+        canvasCtx.lineJoin = 'round';
+        canvasCtx.miterLimit = 2;
+        canvasCtx.strokeStyle = '#000000';
+        canvasCtx.lineWidth = Math.max(3, drawSz * 0.16);
+        canvasCtx.strokeText(st.ch, 0, drawSz * 0.04);
         canvasCtx.fillStyle = '#FFFFFF';
         canvasCtx.fillText(st.ch, 0, drawSz * 0.04);
       }
@@ -710,6 +751,24 @@
 
         const isVoiced = rms > 0.012 || isManualBurst;
         selfNormalizer.push(rms);
+        if (acousticRing && !asrActive) {
+          acousticRing.push(Date.now(), rms, highFreqRatio);
+        }
+
+        // 決策 3A：偵測播放超過 4 秒無 CC 字幕時於右上膠囊柔和提示
+        const hasCcDom = Boolean(playerEl && playerEl.querySelector('.ytp-caption-segment'));
+        if (hasCcDom || asrActive) {
+          noCcElapsedSec = 0;
+          if (hasCcDom && asrStatusBadgeEl && !asrActive) {
+            asrStatusBadgeEl.style.display = 'none';
+          }
+        } else if (!videoEl.paused) {
+          noCcElapsedSec += dtSec;
+          if (noCcElapsedSec > 4 && asrStatusBadgeEl && asrStatusBadgeEl.style.display === 'none') {
+            asrStatusBadgeEl.textContent = '無 CC｜點擴充開 AI';
+            asrStatusBadgeEl.style.display = 'inline';
+          }
+        }
 
         const avgRms = selfNormalizer.getAverage();
         const ratio = isManualBurst ? 1.95 : (rms / avgRms) * sensitivity;
@@ -735,56 +794,58 @@
           st.bornAt = now;
 
           const isPunct = /[，。！？、,.!?…\s]/.test(st.ch);
-          const isPeak = !isPunct && (isManualBurst || ratio > 1.32) && peakCountInLine < 2;
-          const isSustained = !isPunct && sustainedHighSec > 0.24 && ratio > 1.08;
-          const isTense = !isPunct && highFreqRatio > 0.42 && ratio > 1.02;
-          const isQuiet = ratio < 0.85;
+          const isPeak = !isPunct && (isManualBurst || ratio > 1.45) && peakCountInLine < 2;
+          const isSustained =
+            !isPunct && !isPeak && stretchCountInLine < 1 && sustainedHighSec > 0.28 && ratio > 1.25;
+          const isTense =
+            !isPunct && !isPeak && !isSustained && tenseCountInLine < 1 && highFreqRatio > 0.5 && ratio > 1.12;
+          const isQuiet = ratio < 0.78;
 
           if (isPeak) {
             peakCountInLine += 1;
             spikeTriggeredAtMs = now;
-            st.sizeMul = 1.42 + clamp((ratio - 1.25) * 0.45, 0, 0.34) * gain;
-            st.sx = isSustained ? 1.45 + 0.35 * gain : 1.08 + 0.14 * gain;
+            st.sizeMul = 1.34 + clamp((ratio - 1.4) * 0.3, 0, 0.22) * gain;
+            st.sx = 1.04;
             st.weight = 900;
-            st.yOff = -12 * gain;
-            st.rot = (shysRnd(activeIdx * 13 + 5) > 0.5 ? 1 : -1) * (5 + 4 * gain);
+            st.yOff = -9 * gain;
+            st.rot = (shysRnd(activeIdx * 13 + 5) > 0.5 ? 1 : -1) * (4 + 2.5 * gain);
             st.fx = 'spiky';
-            st.fxAmt = 0.58 + 0.24 * gain;
+            st.fxAmt = 0.48 + 0.16 * gain;
             st.alpha = 1;
           } else if (isSustained) {
-            st.sizeMul = 1.18 + 0.22 * gain;
-            st.sx = 1.42 + 0.42 * gain;
+            stretchCountInLine += 1;
+            st.sizeMul = 1.14 + 0.14 * gain;
+            st.sx = 1.32 + 0.2 * gain;
             st.weight = 800;
-            st.yOff = -6 * gain;
-            st.rot = -4 * gain;
-            st.fx = isDemo && ratio > 1.2 ? 'bulge' : 'none';
-            st.fxAmt = 0.48;
+            st.yOff = -4 * gain;
+            st.rot = -3 * gain;
+            st.fx = isDemo && ratio > 1.32 ? 'bulge' : 'none';
+            st.fxAmt = 0.38;
             st.alpha = 1;
           } else if (isTense) {
-            st.sizeMul = 1.12 + 0.15 * gain;
-            st.sx = 0.92;
+            tenseCountInLine += 1;
+            st.sizeMul = 1.06;
+            st.sx = 1.0;
             st.weight = 700;
-            st.yOff = -4 * gain;
-            st.rot = (shysRnd(activeIdx * 7) - 0.5) * 12 * gain;
+            st.yOff = -3 * gain;
+            st.rot = (shysRnd(activeIdx * 7) - 0.5) * 7 * gain;
             st.fx = 'ripple';
-            st.fxAmt = 2.6 * gain;
+            st.fxAmt = 2.0 * gain;
             st.alpha = 0.96;
           } else if (isQuiet) {
-            st.sizeMul = 0.78;
-            st.sx = 0.88;
-            st.weight = 400;
-            st.yOff = 6;
+            st.sizeMul = 0.88;
+            st.sx = 1.0;
+            st.weight = 500;
+            st.yOff = 3;
             st.rot = 0;
-            st.blur = highFreqRatio > 0.38 ? 1.2 : 0;
-            st.alpha = 0.72;
+            st.blur = 0;
+            st.alpha = 0.82;
           } else {
-            // 一般語調起伏（明顯大於舊版，保留 Demo 節奏感）
-            const delta = clamp(ratio - 1.0, -0.3, 0.5);
-            st.sizeMul = clamp(1.0 + delta * 0.65 * gain, 0.84, 1.32);
-            st.sx = clamp(1.0 + delta * 0.45 * gain, 0.88, 1.26);
-            st.weight = ratio > 1.05 ? 700 : 500;
-            st.yOff = clamp(-delta * 18 * gain, -12, 8);
-            st.rot = delta > 0.12 ? -4 * gain : 0;
+            st.sizeMul = 1.0;
+            st.sx = 1.0;
+            st.weight = 600;
+            st.yOff = 0;
+            st.rot = 0;
             st.alpha = 0.96;
           }
         }
@@ -851,6 +912,101 @@
     if (changes.matsEnabled) {
       matsEnabled = Boolean(changes.matsEnabled.newValue);
       syncEnabledClass();
+    }
+  });
+
+  // 接收來自 Offscreen / Service Worker 的 ASR 狀態、聲學指標與字幕幀（不影響既有 CC Mode）
+  globalThis.chrome?.runtime?.onMessage?.addListener((msg) => {
+    if (!msg || typeof msg.type !== 'string') return;
+
+    if (msg.type === 'SHYS_ASR_ACOUSTIC' && typeof msg.rms === 'number') {
+      asrActive = true;
+      selfNormalizer.push(msg.rms);
+      if (acousticRing) {
+        acousticRing.push(msg.timestampMs || Date.now(), msg.rms, 0.25);
+      }
+      return;
+    }
+
+    if (msg.type === 'SHYS_ASR_STATUS' && msg.status) {
+      const code = msg.status.code;
+      if (code === 'CAPTURE_ACTIVE') {
+        asrActive = true;
+        asrStreamStartEpochMs = msg.status.streamStartEpochMs || Date.now();
+        if (asrStatusBadgeEl) {
+          asrStatusBadgeEl.textContent = 'AI 聆聽中';
+          asrStatusBadgeEl.style.display = 'inline';
+        }
+      } else if (code === 'WHISPER_LOADING') {
+        if (asrStatusBadgeEl) {
+          asrStatusBadgeEl.textContent = msg.status.message || '載入 Whisper 中…';
+          asrStatusBadgeEl.style.display = 'inline';
+        }
+      } else if (code === 'ASR_CONNECTED') {
+        asrActive = true;
+        if (asrStatusBadgeEl) {
+          asrStatusBadgeEl.textContent = `AI 就緒 (${msg.status.engine || 'ASR'})`;
+          asrStatusBadgeEl.style.display = 'inline';
+        }
+      } else if (code === 'CAPTURE_STOPPED' || !msg.status.ok) {
+        if (code === 'CAPTURE_STOPPED' || code === 'CAPTURE_FAILED') {
+          asrActive = false;
+          asrStreamStartEpochMs = null;
+        }
+        if (asrStatusBadgeEl) {
+          asrStatusBadgeEl.textContent = msg.status.message || 'AI 待機';
+          asrStatusBadgeEl.style.display = code === 'CAPTURE_STOPPED' ? 'none' : 'inline';
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'SHYS_ASR_CAPTION' && msg.frame && typeof msg.frame.text === 'string') {
+      asrActive = true;
+      // 僅在目前沒有原生 CC 字幕時才由 ASR 驅動字幕，確保 CC Mode 100% 優先
+      const hasCc = Boolean(playerEl && playerEl.querySelector('.ytp-caption-segment'));
+      if (hasCc) return;
+
+      const text = msg.frame.text.trim();
+      if (!text) return;
+
+      const phrase =
+        Sync && typeof Sync.extractLatestPhrase === 'function'
+          ? Sync.extractLatestPhrase(text, 14)
+          : text.slice(-14);
+      if (!phrase) return;
+
+      lastCaptionSource = 'asr';
+      currentCaptionText = phrase;
+      rebuildCharSpans(currentCaptionText);
+
+      // 套用 5 秒聲學緩衝回查＋雙階段（Interim 平穩 / Final 爆裂）計畫
+      if (Sync && acousticRing) {
+        const plan = Sync.buildAsrCharPlan(msg.frame, acousticRing, selfNormalizer.getAverage(), {
+          sensitivity,
+          dramaMode,
+          streamStartEpochMs: asrStreamStartEpochMs,
+        });
+        const now = performance.now();
+        for (let i = 0; i < Math.min(charStates.length, plan.length); i++) {
+          const p = plan[i];
+          const st = charStates[i];
+          st.locked = Boolean(msg.frame.isFinal);
+          st.bornAt = now;
+          st.sizeMul = p.sizeMul;
+          st.sx = p.sx;
+          st.weight = p.weight;
+          st.yOff = p.yOff;
+          st.rot = p.rot;
+          st.alpha = p.alpha;
+          st.blur = p.blur;
+          st.fx = p.fx;
+          st.fxAmt = p.fxAmt;
+          if (p.fx === 'spiky') {
+            spikeTriggeredAtMs = now;
+          }
+        }
+      }
     }
   });
 

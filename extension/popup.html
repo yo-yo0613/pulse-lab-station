@@ -5,7 +5,7 @@
     <title>See How You Speak // YouTube 動態字幕</title>
     <style>
       body {
-        width: 280px;
+        width: 300px;
         margin: 0;
         padding: 16px;
         font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
@@ -47,16 +47,62 @@
         background: #2b2b2b;
         color: #ffffff;
       }
+      .asr-box {
+        margin-top: 12px;
+        padding-top: 12px;
+        border-top: 1px solid rgba(255, 255, 255, 0.16);
+      }
+      .asr-title {
+        font-size: 12px;
+        font-weight: 700;
+        margin-bottom: 6px;
+      }
+      select,
+      input[type="password"] {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 7px 10px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.25);
+        background: #1c1c1c;
+        color: #ffffff;
+        font-size: 11px;
+        margin-bottom: 8px;
+      }
+      .asr-status {
+        margin-top: 8px;
+        font-size: 11px;
+        line-height: 1.45;
+        color: rgba(255, 255, 255, 0.72);
+      }
     </style>
   </head>
   <body>
-    <span class="badge">MATS V3 // YOUTUBE</span>
+    <span class="badge">MATS V3.2 // YOUTUBE</span>
     <h1>See How You Speak</h1>
     <p>
       1. 開啟任意 YouTube 影片或 Podcast 並打開 <b>CC 字幕</b>。<br />
       2. 播放器右上角可切換「Demo強效／平衡模式」、敏感度與一鍵測試爆炸。
     </p>
     <button id="toggleBtn">動態字幕：開啟中</button>
+
+    <div class="asr-box">
+      <div class="asr-title">無 CC 影片｜雙引擎 AI 語音字幕</div>
+      <select id="asrEngineSelect" aria-label="ASR Engine">
+        <option value="auto">自動（有 Key 用 Deepgram，否則本地 Whisper）</option>
+        <option value="deepgram">雲端 Deepgram Nova-3（BYOK，延遲最低）</option>
+        <option value="local-whisper">本地 Whisper（免 Key，首次下載模型）</option>
+      </select>
+      <input
+        id="deepgramKeyInput"
+        type="password"
+        placeholder="選填 Deepgram API Key（僅存本機）"
+        autocomplete="off"
+      />
+      <button id="asrCaptureBtn" class="off">啟動無 CC 音訊捕捉（不靜音）</button>
+      <div id="asrStatusText" class="asr-status">待命（CC Mode 正常運作中）</div>
+    </div>
+
     <script src="popup.js"></script>
   </body>
 </html>

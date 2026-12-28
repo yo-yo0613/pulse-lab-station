@@ -1,10 +1,20 @@
 {
   "manifest_version": 3,
   "name": "See How You Speak // YouTube 動態字幕",
-  "version": "1.0.0",
-  "description": "即時將 YouTube 影片與 Podcast 的聲音情緒（音量、音高、爆麥）轉譯為 MATS 動態字體與 IMPULSE 放射爆炸字幕。",
-  "permissions": ["storage"],
-  "host_permissions": ["https://www.youtube.com/*"],
+  "version": "1.2.0",
+  "description": "即時將 YouTube 影片與 Podcast 的聲音情緒轉譯為純白 Canvas 2D 動態字體；支援 CC 字幕與無 CC 影片雙引擎 AI 語音辨識（Deepgram Nova-3 + 本地 Whisper）。",
+  "permissions": ["storage", "tabCapture", "offscreen"],
+  "host_permissions": [
+    "https://www.youtube.com/*",
+    "https://huggingface.co/*",
+    "https://*.hf.co/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  },
+  "background": {
+    "service_worker": "service_worker.js"
+  },
   "action": {
     "default_popup": "popup.html",
     "default_title": "See How You Speak 動態字幕"
@@ -12,8 +22,14 @@
   "content_scripts": [
     {
       "matches": ["https://www.youtube.com/*"],
-      "js": ["matsCaptionCore.js", "content.js"],
+      "js": ["matsCaptionCore.js", "acousticSync.js", "content.js"],
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["pcmWorkletProcessor.js", "vendor/*"],
+      "matches": ["<all_urls>"]
     }
   ]
 }

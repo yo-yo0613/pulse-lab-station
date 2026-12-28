@@ -87,4 +87,76 @@ test.describe('YouTube Extension Local DOM Fixture', () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('regression: player DOM mutations (mouse hover / playbar) do not wipe ASR captions when CC is absent', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.addInitScript(() => {
+      const listeners: Array<(msg: unknown) => void> = [];
+      (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void }).__shysEmitRuntimeMsg = (
+        msg: unknown
+      ) => {
+        listeners.forEach((fn) => fn(msg));
+      };
+      (window as unknown as { chrome: unknown }).chrome = {
+        storage: {
+          local: {
+            get: (_d: unknown, cb: (r: Record<string, unknown>) => void) =>
+              cb({ matsEnabled: true }),
+            set: () => {},
+          },
+          onChanged: { addListener: () => {} },
+        },
+        runtime: {
+          onMessage: { addListener: (fn: (msg: unknown) => void) => listeners.push(fn) },
+        },
+      };
+    });
+
+    await page.goto(FIXTURE_URL);
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/matsCaptionCore.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/acousticSync.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/content.js') });
+    await page.waitForTimeout(800);
+
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void })
+        .__shysEmitRuntimeMsg;
+      emit({
+        type: 'SHYS_ASR_STATUS',
+        status: { ok: true, code: 'CAPTURE_ACTIVE', streamStartEpochMs: Date.now() },
+      });
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        frame: {
+          mode: 'asr',
+          engine: 'deepgram',
+          text: '經典的米勒時刻主要有三次',
+          isFinal: true,
+          words: [],
+        },
+      });
+    });
+    await page.waitForTimeout(150);
+
+    // Simulate mouse hover mutating player UI DOM while no CC segments exist
+    await page.evaluate(() => {
+      const player = document.querySelector('.html5-video-player');
+      const hoverBar = document.createElement('div');
+      hoverBar.className = 'ytp-chrome-bottom';
+      hoverBar.textContent = '0:48 / 11:13';
+      player?.appendChild(hoverBar);
+    });
+    await page.waitForTimeout(200);
+
+    const remainingChars = await page.evaluate(() => {
+      const host = document.getElementById('mats-yt-host');
+      return host?.shadowRoot?.querySelectorAll('.ch').length ?? 0;
+    });
+    expect(remainingChars).toBeGreaterThan(0);
+    expect(pageErrors).toEqual([]);
+  });
 });
