@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import rawPlan from '../../src/config/shysParamsDefault.json';
 import {
   analyzeTakeExact,
+  applyWholeLineLiquify,
   computeVisualExact,
   type ShysExactCoherence,
   type ShysExactRule,
@@ -322,5 +323,69 @@ describe('shysExactEngine (100% golden verification vs takes.loud)', () => {
     expect(tl[2].evx).toBe('fadeout'); // 「的」 72dB <= 82-4
     expect(tl[10].evx).toBe('fadeout'); // 「了」 66dB <= 94-4
     expect(tl[9].evx).toBe(''); // 「遍」 94dB (loud peak)
+  });
+
+  it('applies whole-line liquify warp in pure white and fast-paths when brushes are empty', () => {
+    const src = document.createElement('canvas');
+    const out = document.createElement('canvas');
+    src.width = 24;
+    src.height = 24;
+
+    const srcData = new Uint8ClampedArray(24 * 24 * 4);
+    for (let y = 6; y < 18; y++) {
+      for (let x = 6; x < 18; x++) {
+        const k = (y * 24 + x) * 4;
+        srcData[k] = 255;
+        srcData[k + 1] = 255;
+        srcData[k + 2] = 255;
+        srcData[k + 3] = 255;
+      }
+    }
+
+    const drawImageSpy = vi.fn();
+    const clearRectSpy = vi.fn();
+    let lastPut: Uint8ClampedArray | null = null;
+
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+      this: HTMLCanvasElement
+    ) {
+      if (this === src) {
+        return {
+          getImageData: () => ({ width: 24, height: 24, data: srcData }),
+        } as unknown as CanvasRenderingContext2D;
+      }
+      return {
+        clearRect: clearRectSpy,
+        drawImage: drawImageSpy,
+        createImageData: (w: number, h: number) => ({
+          width: w,
+          height: h,
+          data: new Uint8ClampedArray(w * h * 4),
+        }),
+        putImageData: (img: ImageData) => {
+          lastPut = new Uint8ClampedArray(img.data);
+        },
+      } as unknown as CanvasRenderingContext2D;
+    });
+
+    // Empty brushes -> direct fast-path copy
+    applyWholeLineLiquify(src, out, [], 0, 0, 24, 1, 6);
+    expect(clearRectSpy).toHaveBeenCalledTimes(1);
+    expect(drawImageSpy).toHaveBeenCalledWith(src, 0, 0);
+
+    // Active brush -> grid warp writes pure-white warped pixels
+    applyWholeLineLiquify(src, out, [{ cx: 12, cy: 12, r: 8, dx: 2, dy: -1.5 }], 0, 0, 24, 1, 6);
+    expect(lastPut).not.toBeNull();
+    let whitePixels = 0;
+    for (let i = 0; i < lastPut!.length; i += 4) {
+      if (lastPut![i + 3] > 0) {
+        expect(lastPut![i]).toBe(255);
+        expect(lastPut![i + 1]).toBe(255);
+        expect(lastPut![i + 2]).toBe(255);
+        whitePixels++;
+      }
+    }
+    expect(whitePixels).toBeGreaterThan(0);
+    vi.restoreAllMocks();
   });
 });

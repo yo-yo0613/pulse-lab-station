@@ -116,4 +116,79 @@ describe('useWebcamGesture', () => {
     unmount();
     expect(trackStop).toHaveBeenCalledTimes(1);
   });
+
+  it('sets error status when poseDetector init fails or falls back to emulated mode', async () => {
+    vi.mocked(poseDetector.init).mockResolvedValue({
+      success: false,
+      isEmulated: true,
+      backend: 'CPU',
+      initTimeMs: 5,
+    });
+
+    const { result } = renderHook(() => useWebcamGesture({ enabled: true, onCommand: vi.fn() }));
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(result.current.status).toBe('error');
+    expect(result.current.errorMsg.length).toBeGreaterThan(0);
+  });
+
+  it('triggers CONFIRM after holding hand above nose for 0.85s and suppresses gestures while paused', async () => {
+    const commands: WebcamGestureCommand[] = [];
+    const fakeStream = { getTracks: () => [{ stop: vi.fn() }] } as unknown as MediaStream;
+
+    vi.mocked(poseDetector.init).mockResolvedValue({
+      success: true,
+      isEmulated: false,
+      backend: 'CPU',
+      initTimeMs: 5,
+    });
+    vi.mocked(poseDetector.startCameraStream).mockImplementation(async (vid) => {
+      Object.defineProperty(vid, 'srcObject', { configurable: true, value: fakeStream });
+      Object.defineProperty(vid, 'readyState', { configurable: true, value: 4 });
+      return true;
+    });
+    // Wrist raised well above nose (nose.y = 0.3, wrist.y = 0.1)
+    vi.mocked(poseDetector.detectPose).mockReturnValue({
+      landmarks: makeLandmarks(0.5, 0.1),
+      isEmulated: false,
+    });
+
+    const { result, rerender } = renderHook(
+      ({ paused }) =>
+        useWebcamGesture({
+          enabled: true,
+          paused,
+          onCommand: (cmd) => commands.push(cmd),
+        }),
+      { initialProps: { paused: false } }
+    );
+
+    const fakeVideo = document.createElement('video');
+    act(() => {
+      result.current.videoRef.current = fakeVideo;
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Start hold
+    act(() => rafCallback?.(fakeNow));
+    // Hold for 900ms (> 850ms threshold) -> CONFIRM
+    fakeNow += 900;
+    act(() => rafCallback?.(fakeNow));
+    expect(commands).toEqual(['CONFIRM']);
+
+    // While paused, raised hand should reset progress and not fire CONFIRM
+    rerender({ paused: true });
+    fakeNow += 2000;
+    act(() => rafCallback?.(fakeNow));
+    expect(result.current.holdProgress).toBe(0);
+    expect(commands).toEqual(['CONFIRM']);
+  });
 });

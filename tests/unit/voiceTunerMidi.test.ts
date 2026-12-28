@@ -142,4 +142,131 @@ describe('useVoiceTuner & Web MIDI', () => {
 
     expect(navCalls).toEqual(['PREV', 'NEXT', 'BACK']);
   });
+
+  it('recovers gracefully when localStorage contains malformed MIDI CC JSON', () => {
+    localStorage.setItem('shys_midi_cc_map_v1', '{broken-json');
+    const { result } = renderHook(() => useVoiceTuner());
+    expect(result.current.ccMap).toEqual({
+      pitchSemitones: null,
+      speedRate: null,
+      echoAmount: null,
+    });
+  });
+
+  it('plays tuned Web Audio, updates live nodes, evicts LRU beyond 6 buffers, and cleans up AudioContext when MIDI is unsupported', async () => {
+    Reflect.deleteProperty(navigator, 'requestMIDIAccess');
+
+    const closeSpy = vi.fn().mockResolvedValue(undefined);
+    const resumeSpy = vi.fn().mockResolvedValue(undefined);
+    const decodeAudioDataSpy = vi
+      .fn()
+      .mockImplementation(async () => ({ duration: 1.5 }) as AudioBuffer);
+    const createdSources: Array<{
+      start: ReturnType<typeof vi.fn>;
+      stop: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+      onended: (() => void) | null;
+      playbackRate: { value: number; setTargetAtTime: ReturnType<typeof vi.fn> };
+      detune: { value: number; setTargetAtTime: ReturnType<typeof vi.fn> };
+    }> = [];
+
+    class MockAudioContext {
+      state: AudioContextState = 'suspended';
+      currentTime = 0;
+      destination = {};
+      resume = resumeSpy;
+      close = closeSpy;
+      decodeAudioData = decodeAudioDataSpy;
+      createBufferSource = () => {
+        const src = {
+          buffer: null as AudioBuffer | null,
+          playbackRate: { value: 1, setTargetAtTime: vi.fn() },
+          detune: { value: 0, setTargetAtTime: vi.fn() },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          onended: null as (() => void) | null,
+        };
+        createdSources.push(src);
+        return src;
+      };
+      createGain = () => ({
+        gain: { value: 1, setTargetAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      });
+      createDelay = () => ({
+        delayTime: { value: 0 },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      });
+      createBiquadFilter = () => ({
+        type: 'lowpass',
+        frequency: { value: 2600 },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      });
+    }
+
+    const origAudioContext = window.AudioContext;
+    Object.defineProperty(window, 'AudioContext', {
+      configurable: true,
+      value: MockAudioContext,
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      arrayBuffer: async () => new ArrayBuffer(16),
+    } as Response);
+
+    try {
+      const { result, unmount } = renderHook(() => useVoiceTuner());
+      expect(result.current.midiStatus).toBe('unsupported');
+
+      const onPlay = vi.fn();
+      const onEnded = vi.fn();
+
+      // Play 7 distinct URLs to trigger LRU eviction (MAX_BUFFER_CACHE = 6)
+      for (let i = 1; i <= 7; i++) {
+        await act(async () => {
+          await result.current.playTunedUrl(`/audio/clip-${i}.wav`, { onPlay, onEnded });
+        });
+      }
+      expect(fetchSpy).toHaveBeenCalledTimes(7);
+      expect(resumeSpy).toHaveBeenCalled();
+
+      // Updating voiceTune while playing updates active AudioParams
+      act(() => {
+        result.current.setVoiceTune({ pitchSemitones: 4, speedRate: 1.2, echoAmount: 0.5 });
+      });
+      const latestSource = createdSources[createdSources.length - 1];
+      expect(latestSource.detune.setTargetAtTime).toHaveBeenCalledWith(400, 0, 0.02);
+
+      // Playing cached clip-7 again must NOT re-fetch
+      await act(async () => {
+        await result.current.playTunedUrl('/audio/clip-7.wav');
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(7);
+
+      // Playing evicted clip-1 MUST re-fetch (proves LRU eviction of oldest key)
+      await act(async () => {
+        await result.current.playTunedUrl('/audio/clip-1.wav');
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(8);
+
+      // Fire onended callback cleanly
+      act(() => {
+        createdSources[createdSources.length - 1].onended?.();
+      });
+
+      // Unmount must close AudioContext unconditionally even when Web MIDI is unsupported
+      unmount();
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, 'AudioContext', {
+        configurable: true,
+        value: origAudioContext,
+      });
+    }
+  });
 });

@@ -1,41 +1,34 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import '../../extension/matsCaptionCore.js';
 
-const coreCode = readFileSync(resolve(process.cwd(), 'extension/matsCaptionCore.js'), 'utf8');
-const sandbox: {
-  globalThis: Record<string, unknown>;
-  module: { exports: Record<string, unknown> };
-} = {
-  globalThis: {},
-  module: { exports: {} },
-};
-vm.runInNewContext(coreCode, sandbox);
-const MatsCaptionCore = (sandbox.globalThis.MatsCaptionCore || sandbox.module.exports) as {
-  clamp: (val: number, min: number, max: number) => number;
-  createSelfNormalizer: (maxSamples?: number) => {
-    push: (rms: number) => void;
-    getAverage: () => number;
-    getSampleCount: () => number;
-    reset: () => void;
-  };
-  diffCaptionUpdate: (
-    prevText: string,
-    nextText: string,
-    maxLength?: number
-  ) => { kind: 'clear' | 'noop' | 'append' | 'replace'; text: string; appended: string };
-  evaluateSpikeEnvelope: (
-    triggeredAtMs: number | null,
-    nowMs: number,
-    timing?: { attackMs?: number; holdMs?: number; releaseMs?: number }
-  ) => { active: boolean; phase: 'idle' | 'attack' | 'hold' | 'release'; amplitude: number };
-  computeCharStyle: (
-    ratio: number,
-    normRel: number,
-    isFocalPeak: boolean
-  ) => { yOff: number; scale: number; weight: number };
-};
+const MatsCaptionCore = (
+  globalThis as unknown as {
+    MatsCaptionCore: {
+      clamp: (val: number, min: number, max: number) => number;
+      createSelfNormalizer: (maxSamples?: number) => {
+        push: (rms: number) => void;
+        getAverage: () => number;
+        getSampleCount: () => number;
+        reset: () => void;
+      };
+      diffCaptionUpdate: (
+        prevText: string,
+        nextText: string,
+        maxLength?: number
+      ) => { kind: 'clear' | 'noop' | 'append' | 'replace'; text: string; appended: string };
+      evaluateSpikeEnvelope: (
+        triggeredAtMs: number | null,
+        nowMs: number,
+        timing?: { attackMs?: number; holdMs?: number; releaseMs?: number }
+      ) => { active: boolean; phase: 'idle' | 'attack' | 'hold' | 'release'; amplitude: number };
+      computeCharStyle: (
+        ratio: number,
+        normRel: number,
+        isFocalPeak: boolean
+      ) => { yOff: number; scale: number; weight: number };
+    };
+  }
+).MatsCaptionCore;
 
 describe('Integration: YouTube extension MatsCaptionCore', () => {
   it('excludes silence from self-normalizer window and resets cleanly', () => {
