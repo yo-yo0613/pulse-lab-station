@@ -20,7 +20,11 @@ test.describe('SHYS Main Flow & Permissions', () => {
 
     await page.getByRole('button', { name: '下載' }).click();
     await expect(page.getByText('下載 YouTube 動態字幕擴充功能')).toBeVisible();
-    await page.getByRole('button', { name: '知道了' }).click();
+    await expect(page.getByRole('link', { name: /下載外掛/ })).toHaveAttribute(
+      'href',
+      '/downloads/shys-youtube-extension.zip'
+    );
+    await page.getByRole('button', { name: '關閉', exact: true }).click();
 
     expect(pageErrors).toEqual([]);
   });
