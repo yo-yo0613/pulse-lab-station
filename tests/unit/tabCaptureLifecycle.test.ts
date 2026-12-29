@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import ServiceWorkerMod from '../../extension/service_worker.js';
 
@@ -125,5 +127,51 @@ describe('extension/service_worker.js tabCapture lifecycle regression', () => {
     await ctrl.startCaptureForTab(20, { engine: 'auto' });
     expect(ctrl.getActiveTabId()).toBe(20);
     expect(chromeApi.offscreen.closeDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it('declares minimal activeTab permission in manifest.json without widening host permissions', () => {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'extension/manifest.json'), 'utf8')
+    ) as { permissions: string[]; host_permissions: string[] };
+    expect(manifest.permissions).toContain('activeTab');
+    expect(manifest.permissions).toContain('tabCapture');
+    expect(manifest.permissions).toContain('offscreen');
+    expect(manifest.permissions).not.toContain('tabs');
+    expect(manifest.host_permissions).not.toContain('<all_urls>');
+  });
+
+  it('uses Popup pre-acquired streamId directly without re-calling getMediaStreamId and surfaces activeTab errors honestly', async () => {
+    const { chromeApi } = createMockChromeApi();
+    const ctrl = ServiceWorkerMod.createCaptureController(chromeApi);
+
+    // Pre-acquired streamId from Popup user gesture bypasses redundant getMediaStreamId call
+    const ok = await ctrl.startCaptureForTab(55, { engine: 'deepgram' }, 'popup-gesture-stream-55');
+    expect(ok).toEqual({ ok: true, tabId: 55 });
+    expect(chromeApi.tabCapture.getMediaStreamId).not.toHaveBeenCalled();
+
+    // Stop -> restart with fresh pre-acquired streamId works cleanly
+    await ctrl.stopCaptureForTab(55);
+    const ok2 = await ctrl.startCaptureForTab(
+      55,
+      { engine: 'deepgram' },
+      'popup-gesture-stream-55-v2'
+    );
+    expect(ok2).toEqual({ ok: true, tabId: 55 });
+
+    // activeTab permission error must surface immediately without retrying or masking
+    const uninvoked = createMockChromeApi();
+    uninvoked.chromeApi.tabCapture.getMediaStreamId = vi.fn((_opts, cb) => {
+      uninvoked.chromeApi.runtime.lastError = {
+        message:
+          'Extension has not been invoked for the current page (see activeTab permission). Chrome pages cannot be captured.',
+      };
+      cb(undefined);
+      uninvoked.chromeApi.runtime.lastError = null;
+    });
+    const ctrlUninvoked = ServiceWorkerMod.createCaptureController(uninvoked.chromeApi);
+    await expect(ctrlUninvoked.startCaptureForTab(99, { engine: 'auto' })).rejects.toThrow(
+      'Extension has not been invoked for the current page'
+    );
+    expect(uninvoked.chromeApi.tabCapture.getMediaStreamId).toHaveBeenCalledTimes(1);
   });
 });

@@ -80,7 +80,7 @@
       });
     }
 
-    async function startCaptureForTab(tabId, asrConfig) {
+    async function startCaptureForTab(tabId, asrConfig, preAcquiredStreamId) {
       if (typeof tabId !== 'number') {
         return { ok: false, error: 'INVALID_TAB_ID' };
       }
@@ -89,24 +89,33 @@
       }
 
       const task = (async () => {
-        // 無論是同一個分頁重啟或切換分頁，先完整釋放既有串流與 Offscreen
         await syncStateFromOffscreen();
-        if (activeCapturedTabId !== null || (await hasOffscreenDocument())) {
-          await stopCaptureForTab();
-        }
 
-        let streamId;
-        try {
-          streamId = await requestMediaStreamId(tabId);
-        } catch (err) {
-          const msg = err && err.message ? err.message : '';
-          if (msg.includes('active stream')) {
-            // 若 MV3 重載殘留舊 Offscreen 導致 active stream，強制關閉釋放後重試一次；仍失敗則如實回報
-            await closeOffscreenDocumentIfAny();
-            await new Promise((r) => setTimeout(r, 120));
+        let streamId = typeof preAcquiredStreamId === 'string' && preAcquiredStreamId ? preAcquiredStreamId : null;
+
+        if (streamId) {
+          // Popup 已於使用者點擊當下取得合法 streamId：若有其他分頁或舊 Offscreen 殘留則先清理，不重新索取 streamId 避免遺失 activeTab 授權
+          if (activeCapturedTabId !== null && activeCapturedTabId !== tabId) {
+            await stopCaptureForTab(activeCapturedTabId);
+          }
+        } else {
+          // 無預先取得的 streamId（例如殘留 active stream 回退重試）：先完整釋放既有串流與 Offscreen
+          if (activeCapturedTabId !== null || (await hasOffscreenDocument())) {
+            await stopCaptureForTab();
+          }
+
+          try {
             streamId = await requestMediaStreamId(tabId);
-          } else {
-            throw err;
+          } catch (err) {
+            const msg = err && err.message ? err.message : '';
+            if (msg.includes('active stream')) {
+              // 若 MV3 重載殘留舊 Offscreen 導致 active stream，強制關閉釋放後重試一次；仍失敗則如實回報
+              await closeOffscreenDocumentIfAny();
+              await new Promise((r) => setTimeout(r, 120));
+              streamId = await requestMediaStreamId(tabId);
+            } else {
+              throw err;
+            }
           }
         }
 
@@ -170,7 +179,7 @@
 
       if (msg.type === 'SHYS_START_ASR_CAPTURE') {
         void controller
-          .startCaptureForTab(msg.tabId, msg.asrConfig)
+          .startCaptureForTab(msg.tabId, msg.asrConfig, msg.streamId)
           .then((res) => sendResponse(res))
           .catch((err) => {
             controller.clearActiveTabIfMatches(msg.tabId);

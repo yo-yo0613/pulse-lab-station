@@ -88,6 +88,13 @@ asrCaptureBtn?.addEventListener('click', async () => {
     return;
   }
 
+  if (tab.url && !tab.url.startsWith('https://www.youtube.com/')) {
+    if (asrStatusText) {
+      asrStatusText.textContent = '請先切回 YouTube 影片分頁再啟動捕捉（Chrome 系統頁無法擷取音訊）。';
+    }
+    return;
+  }
+
   isCaptureBusy = true;
   if (asrCaptureBtn) asrCaptureBtn.disabled = true;
 
@@ -108,8 +115,36 @@ asrCaptureBtn?.addEventListener('click', async () => {
   };
   chrome.storage.local.set({ asrEngine: asrConfig.engine, deepgramApiKey: asrConfig.apiKey });
 
+  // 在使用者點擊 Popup 按鈕的當下直接取得 streamId，保留 Chrome activeTab 授權上下文
+  let preAcquiredStreamId = null;
+  if (chrome.tabCapture && typeof chrome.tabCapture.getMediaStreamId === 'function') {
+    try {
+      preAcquiredStreamId = await new Promise((resolve, reject) => {
+        chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id }, (id) => {
+          if (chrome.runtime.lastError || !id) {
+            reject(new Error(chrome.runtime.lastError?.message || '無法取得 tabCapture streamId'));
+            return;
+          }
+          resolve(id);
+        });
+      });
+    } catch (err) {
+      const msg = err && err.message ? err.message : '';
+      // 若為殘留 active stream，交給 Service Worker 關閉舊 Offscreen 後重試；其他授權錯誤直接誠實回報
+      if (!msg.includes('active stream')) {
+        isCaptureBusy = false;
+        if (asrCaptureBtn) asrCaptureBtn.disabled = false;
+        renderAsrBtn(false);
+        if (asrStatusText) {
+          asrStatusText.textContent = `捕捉失敗（不影響 CC）：${msg}（請先點一下 YouTube 分頁並重開此圖示）`;
+        }
+        return;
+      }
+    }
+  }
+
   chrome.runtime.sendMessage(
-    { type: 'SHYS_START_ASR_CAPTURE', tabId: tab.id, asrConfig },
+    { type: 'SHYS_START_ASR_CAPTURE', tabId: tab.id, streamId: preAcquiredStreamId, asrConfig },
     (res) => {
       isCaptureBusy = false;
       if (asrCaptureBtn) asrCaptureBtn.disabled = false;
