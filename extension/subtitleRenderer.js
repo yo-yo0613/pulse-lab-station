@@ -41,34 +41,7 @@
     if (cfgMod && typeof cfgMod.sanitizeConfig === 'function') {
       return cfgMod.sanitizeConfig(config);
     }
-    return (
-      config || {
-        typography: {
-          fontFamily: '"Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif',
-          fontScalePct: 100,
-          fontWeight: 600,
-          color: '#FFFFFF',
-          letterSpacingPx: 6,
-          lineHeight: 1.25,
-          positionBottomPct: 9,
-          opacityPct: 100,
-        },
-        stroke: { enabled: true, color: '#000000', widthScalePct: 100 },
-        shadow: { enabled: true, color: '#000000', intensityPct: 85, blurPx: 6, offsetXPx: 0, offsetYPx: 3 },
-        animation: {
-          enabled: true,
-          primaryEffect: 'auto',
-          effects: { spiky: true, ripple: true, bulge: true },
-          speedPct: 100,
-          durationMs: 565,
-          intensityPct: 100,
-          scalePct: 135,
-          sensitivity: 1.15,
-          triggerThreshold: 1.45,
-          audioOffsetMs: -80,
-        },
-      }
-    );
+    return config;
   }
 
   function buildCanvasFilterCss(config) {

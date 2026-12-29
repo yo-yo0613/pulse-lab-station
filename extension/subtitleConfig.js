@@ -80,26 +80,31 @@
     }),
   });
 
+  // 單一真實來源（Single Source of Truth）：同時驅動 sanitizeConfig 與 Side Panel 滑桿／數字框上下限
   const FIELD_BOUNDS = Object.freeze({
-    fontScalePct: { min: 60, max: 180, step: 5 },
-    fontWeight: { min: 400, max: 900, step: 100 },
-    letterSpacingPx: { min: -4, max: 24, step: 1 },
-    lineHeight: { min: 1.0, max: 2.0, step: 0.05 },
-    positionBottomPct: { min: 4, max: 45, step: 1 },
-    opacityPct: { min: 20, max: 100, step: 5 },
-    strokeWidthScalePct: { min: 0, max: 200, step: 5 },
-    shadowIntensityPct: { min: 0, max: 100, step: 5 },
-    shadowBlurPx: { min: 0, max: 24, step: 1 },
-    shadowOffsetXPx: { min: -16, max: 16, step: 1 },
-    shadowOffsetYPx: { min: -16, max: 16, step: 1 },
-    speedPct: { min: 30, max: 200, step: 5 },
-    durationMs: { min: 150, max: 1200, step: 15 },
-    intensityPct: { min: 20, max: 200, step: 5 },
-    scalePct: { min: 100, max: 200, step: 5 },
-    sensitivity: { min: 0.5, max: 2.2, step: 0.05 },
-    triggerThreshold: { min: 1.05, max: 2.2, step: 0.05 },
-    audioOffsetMs: { min: -500, max: 500, step: 10 },
+    'typography.fontScalePct': { min: 60, max: 180, step: 5 },
+    'typography.fontWeight': { min: 400, max: 900, step: 100 },
+    'typography.letterSpacingPx': { min: -4, max: 24, step: 1 },
+    'typography.lineHeight': { min: 1.0, max: 2.0, step: 0.05 },
+    'typography.positionBottomPct': { min: 4, max: 45, step: 1 },
+    'typography.opacityPct': { min: 20, max: 100, step: 5 },
+    'stroke.widthScalePct': { min: 0, max: 200, step: 5 },
+    'shadow.intensityPct': { min: 0, max: 100, step: 5 },
+    'shadow.blurPx': { min: 0, max: 24, step: 1 },
+    'shadow.offsetXPx': { min: -16, max: 16, step: 1 },
+    'shadow.offsetYPx': { min: -16, max: 16, step: 1 },
+    'animation.speedPct': { min: 30, max: 200, step: 5 },
+    'animation.durationMs': { min: 150, max: 1200, step: 15 },
+    'animation.intensityPct': { min: 20, max: 200, step: 5 },
+    'animation.scalePct': { min: 100, max: 200, step: 5 },
+    'animation.sensitivity': { min: 0.5, max: 2.2, step: 0.05 },
+    'animation.triggerThreshold': { min: 1.05, max: 2.2, step: 0.05 },
+    'animation.audioOffsetMs': { min: -500, max: 500, step: 10 },
   });
+
+  function getBoundForPath(path) {
+    return FIELD_BOUNDS[path] || null;
+  }
 
   function clampNumber(val, min, max, fallback) {
     const num = typeof val === 'string' && val.trim() !== '' ? Number(val) : val;
@@ -107,22 +112,21 @@
     return Math.max(min, Math.min(max, num));
   }
 
-  function roundTo(val, decimals) {
+  function clampField(val, path, fallback, decimals) {
+    const b = FIELD_BOUNDS[path];
+    if (!b) return fallback;
+    const clamped = clampNumber(val, b.min, b.max, fallback);
+    if (decimals === 0) return Math.round(clamped);
     const factor = Math.pow(10, decimals);
-    return Math.round(val * factor) / factor;
+    return Math.round(clamped * factor) / factor;
   }
 
   function sanitizeHexColor(val, fallback) {
     if (typeof val !== 'string') return fallback;
     const trimmed = val.trim();
-    if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
-      return trimmed.toUpperCase();
-    }
+    if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toUpperCase();
     if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
-      const r = trimmed[1];
-      const g = trimmed[2];
-      const b = trimmed[3];
-      return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+      return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`.toUpperCase();
     }
     return fallback;
   }
@@ -139,8 +143,7 @@
   function sanitizeFontFamily(val) {
     if (typeof val !== 'string') return DEFAULT_SUBTITLE_CONFIG.typography.fontFamily;
     const cleaned = val.replace(/[;{}<>]/g, '').trim();
-    if (!cleaned || cleaned.length > 160) return DEFAULT_SUBTITLE_CONFIG.typography.fontFamily;
-    return cleaned;
+    return cleaned && cleaned.length <= 160 ? cleaned : DEFAULT_SUBTITLE_CONFIG.typography.fontFamily;
   }
 
   function cloneDefaultConfig() {
@@ -168,194 +171,54 @@
     const a = raw.animation && typeof raw.animation === 'object' ? raw.animation : {};
     const fx = a.effects && typeof a.effects === 'object' ? a.effects : {};
 
-    const rawWeight = clampNumber(
-      t.fontWeight,
-      FIELD_BOUNDS.fontWeight.min,
-      FIELD_BOUNDS.fontWeight.max,
-      def.typography.fontWeight
-    );
-    const snappedWeight = Math.round(rawWeight / 100) * 100;
+    const snappedWeight = Math.round(clampField(t.fontWeight, 'typography.fontWeight', def.typography.fontWeight, 0) / 100) * 100;
 
     return {
       schemaVersion: SCHEMA_VERSION,
       typography: {
         fontFamily: sanitizeFontFamily(t.fontFamily),
-        fontScalePct: Math.round(
-          clampNumber(
-            t.fontScalePct,
-            FIELD_BOUNDS.fontScalePct.min,
-            FIELD_BOUNDS.fontScalePct.max,
-            def.typography.fontScalePct
-          )
-        ),
+        fontScalePct: clampField(t.fontScalePct, 'typography.fontScalePct', def.typography.fontScalePct, 0),
         fontWeight: clampNumber(snappedWeight, 400, 900, def.typography.fontWeight),
         color: sanitizeHexColor(t.color, def.typography.color),
-        letterSpacingPx: roundTo(
-          clampNumber(
-            t.letterSpacingPx,
-            FIELD_BOUNDS.letterSpacingPx.min,
-            FIELD_BOUNDS.letterSpacingPx.max,
-            def.typography.letterSpacingPx
-          ),
-          1
-        ),
-        lineHeight: roundTo(
-          clampNumber(
-            t.lineHeight,
-            FIELD_BOUNDS.lineHeight.min,
-            FIELD_BOUNDS.lineHeight.max,
-            def.typography.lineHeight
-          ),
-          2
-        ),
-        positionBottomPct: roundTo(
-          clampNumber(
-            t.positionBottomPct,
-            FIELD_BOUNDS.positionBottomPct.min,
-            FIELD_BOUNDS.positionBottomPct.max,
-            def.typography.positionBottomPct
-          ),
-          1
-        ),
-        opacityPct: Math.round(
-          clampNumber(
-            t.opacityPct,
-            FIELD_BOUNDS.opacityPct.min,
-            FIELD_BOUNDS.opacityPct.max,
-            def.typography.opacityPct
-          )
-        ),
+        letterSpacingPx: clampField(t.letterSpacingPx, 'typography.letterSpacingPx', def.typography.letterSpacingPx, 1),
+        lineHeight: clampField(t.lineHeight, 'typography.lineHeight', def.typography.lineHeight, 2),
+        positionBottomPct: clampField(t.positionBottomPct, 'typography.positionBottomPct', def.typography.positionBottomPct, 1),
+        opacityPct: clampField(t.opacityPct, 'typography.opacityPct', def.typography.opacityPct, 0),
       },
       stroke: {
         enabled: typeof s.enabled === 'boolean' ? s.enabled : def.stroke.enabled,
         color: sanitizeHexColor(s.color, def.stroke.color),
-        widthScalePct: Math.round(
-          clampNumber(
-            s.widthScalePct,
-            FIELD_BOUNDS.strokeWidthScalePct.min,
-            FIELD_BOUNDS.strokeWidthScalePct.max,
-            def.stroke.widthScalePct
-          )
-        ),
+        widthScalePct: clampField(s.widthScalePct, 'stroke.widthScalePct', def.stroke.widthScalePct, 0),
       },
       shadow: {
         enabled: typeof sh.enabled === 'boolean' ? sh.enabled : def.shadow.enabled,
         color: sanitizeHexColor(sh.color, def.shadow.color),
-        intensityPct: Math.round(
-          clampNumber(
-            sh.intensityPct,
-            FIELD_BOUNDS.shadowIntensityPct.min,
-            FIELD_BOUNDS.shadowIntensityPct.max,
-            def.shadow.intensityPct
-          )
-        ),
-        blurPx: roundTo(
-          clampNumber(
-            sh.blurPx,
-            FIELD_BOUNDS.shadowBlurPx.min,
-            FIELD_BOUNDS.shadowBlurPx.max,
-            def.shadow.blurPx
-          ),
-          1
-        ),
-        offsetXPx: roundTo(
-          clampNumber(
-            sh.offsetXPx,
-            FIELD_BOUNDS.shadowOffsetXPx.min,
-            FIELD_BOUNDS.shadowOffsetXPx.max,
-            def.shadow.offsetXPx
-          ),
-          1
-        ),
-        offsetYPx: roundTo(
-          clampNumber(
-            sh.offsetYPx,
-            FIELD_BOUNDS.shadowOffsetYPx.min,
-            FIELD_BOUNDS.shadowOffsetYPx.max,
-            def.shadow.offsetYPx
-          ),
-          1
-        ),
+        intensityPct: clampField(sh.intensityPct, 'shadow.intensityPct', def.shadow.intensityPct, 0),
+        blurPx: clampField(sh.blurPx, 'shadow.blurPx', def.shadow.blurPx, 1),
+        offsetXPx: clampField(sh.offsetXPx, 'shadow.offsetXPx', def.shadow.offsetXPx, 1),
+        offsetYPx: clampField(sh.offsetYPx, 'shadow.offsetYPx', def.shadow.offsetYPx, 1),
       },
       animation: {
         enabled: typeof a.enabled === 'boolean' ? a.enabled : def.animation.enabled,
-        primaryEffect: PRIMARY_EFFECT_VALUES.includes(a.primaryEffect)
-          ? a.primaryEffect
-          : def.animation.primaryEffect,
+        primaryEffect: PRIMARY_EFFECT_VALUES.includes(a.primaryEffect) ? a.primaryEffect : def.animation.primaryEffect,
         effects: {
           spiky: typeof fx.spiky === 'boolean' ? fx.spiky : def.animation.effects.spiky,
           ripple: typeof fx.ripple === 'boolean' ? fx.ripple : def.animation.effects.ripple,
           bulge: typeof fx.bulge === 'boolean' ? fx.bulge : def.animation.effects.bulge,
         },
-        speedPct: Math.round(
-          clampNumber(
-            a.speedPct,
-            FIELD_BOUNDS.speedPct.min,
-            FIELD_BOUNDS.speedPct.max,
-            def.animation.speedPct
-          )
-        ),
-        durationMs: Math.round(
-          clampNumber(
-            a.durationMs,
-            FIELD_BOUNDS.durationMs.min,
-            FIELD_BOUNDS.durationMs.max,
-            def.animation.durationMs
-          )
-        ),
-        intensityPct: Math.round(
-          clampNumber(
-            a.intensityPct,
-            FIELD_BOUNDS.intensityPct.min,
-            FIELD_BOUNDS.intensityPct.max,
-            def.animation.intensityPct
-          )
-        ),
-        scalePct: Math.round(
-          clampNumber(
-            a.scalePct,
-            FIELD_BOUNDS.scalePct.min,
-            FIELD_BOUNDS.scalePct.max,
-            def.animation.scalePct
-          )
-        ),
-        sensitivity: roundTo(
-          clampNumber(
-            a.sensitivity,
-            FIELD_BOUNDS.sensitivity.min,
-            FIELD_BOUNDS.sensitivity.max,
-            def.animation.sensitivity
-          ),
-          2
-        ),
-        triggerThreshold: roundTo(
-          clampNumber(
-            a.triggerThreshold,
-            FIELD_BOUNDS.triggerThreshold.min,
-            FIELD_BOUNDS.triggerThreshold.max,
-            def.animation.triggerThreshold
-          ),
-          2
-        ),
-        audioOffsetMs: Math.round(
-          clampNumber(
-            a.audioOffsetMs,
-            FIELD_BOUNDS.audioOffsetMs.min,
-            FIELD_BOUNDS.audioOffsetMs.max,
-            def.animation.audioOffsetMs
-          )
-        ),
+        speedPct: clampField(a.speedPct, 'animation.speedPct', def.animation.speedPct, 0),
+        durationMs: clampField(a.durationMs, 'animation.durationMs', def.animation.durationMs, 0),
+        intensityPct: clampField(a.intensityPct, 'animation.intensityPct', def.animation.intensityPct, 0),
+        scalePct: clampField(a.scalePct, 'animation.scalePct', def.animation.scalePct, 0),
+        sensitivity: clampField(a.sensitivity, 'animation.sensitivity', def.animation.sensitivity, 2),
+        triggerThreshold: clampField(a.triggerThreshold, 'animation.triggerThreshold', def.animation.triggerThreshold, 2),
+        audioOffsetMs: clampField(a.audioOffsetMs, 'animation.audioOffsetMs', def.animation.audioOffsetMs, 0),
       },
     };
   }
 
   function computeSpikeTiming(durationMs) {
-    const total = clampNumber(
-      durationMs,
-      FIELD_BOUNDS.durationMs.min,
-      FIELD_BOUNDS.durationMs.max,
-      DEFAULT_SUBTITLE_CONFIG.animation.durationMs
-    );
+    const total = clampField(durationMs, 'animation.durationMs', DEFAULT_SUBTITLE_CONFIG.animation.durationMs, 0);
     const ratio = total / 565;
     return {
       attackMs: Math.max(15, Math.round(65 * ratio)),
@@ -365,15 +228,17 @@
   }
 
   function exportConfigJson(config, presetName) {
-    const safe = sanitizeConfig(config);
-    const payload = {
-      format: EXPORT_FORMAT,
-      schemaVersion: SCHEMA_VERSION,
-      name: typeof presetName === 'string' && presetName.trim() ? presetName.trim().slice(0, 48) : '自訂設定',
-      exportedAt: new Date().toISOString(),
-      config: safe,
-    };
-    return JSON.stringify(payload, null, 2);
+    return JSON.stringify(
+      {
+        format: EXPORT_FORMAT,
+        schemaVersion: SCHEMA_VERSION,
+        name: typeof presetName === 'string' && presetName.trim() ? presetName.trim().slice(0, 48) : '自訂設定',
+        exportedAt: new Date().toISOString(),
+        config: sanitizeConfig(config),
+      },
+      null,
+      2
+    );
   }
 
   function importConfigJson(jsonText) {
@@ -386,7 +251,6 @@
     } catch {
       return { ok: false, error: 'JSON 格式錯誤，請確認檔案未損毀或有漏括號。' };
     }
-
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { ok: false, error: '設定檔結構不正確，必須為 JSON 物件。' };
     }
@@ -399,35 +263,21 @@
           : SCHEMA_VERSION;
 
     if (!Number.isInteger(version) || version < 1 || version > SCHEMA_VERSION) {
-      return {
-        ok: false,
-        error: `不支援的設定檔版本（v${String(version)}），目前外掛支援至 v${SCHEMA_VERSION}。`,
-      };
+      return { ok: false, error: `不支援的設定檔版本（v${String(version)}），目前外掛支援至 v${SCHEMA_VERSION}。` };
     }
-
     if (parsed.format && parsed.format !== EXPORT_FORMAT) {
       return { ok: false, error: '這不是 SHYS 字幕設定檔（format 欄位不符）。' };
     }
 
     const candidate = parsed.config && typeof parsed.config === 'object' ? parsed.config : parsed;
-    const hasKnownSection =
-      Boolean(candidate.typography) ||
-      Boolean(candidate.stroke) ||
-      Boolean(candidate.shadow) ||
-      Boolean(candidate.animation);
-
-    if (!hasKnownSection) {
+    if (!candidate.typography && !candidate.stroke && !candidate.shadow && !candidate.animation) {
       return { ok: false, error: '找不到任何字幕設定欄位（typography / stroke / shadow / animation）。' };
     }
 
-    const sanitized = sanitizeConfig(candidate);
-    const name =
-      typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim().slice(0, 48) : '匯入的設定';
-
     return {
       ok: true,
-      name,
-      config: sanitized,
+      name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim().slice(0, 48) : '匯入的設定',
+      config: sanitizeConfig(candidate),
     };
   }
 
@@ -441,10 +291,9 @@
       const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 64) : `preset-${i + 1}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 48) : `預設組合 ${i + 1}`;
       result.push({
         id,
-        name,
+        name: typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 48) : `預設組合 ${i + 1}`,
         updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : new Date().toISOString(),
         config: sanitizeConfig(item.config),
       });
@@ -464,11 +313,7 @@
 
     if (matchIdx >= 0) {
       const updated = existing.slice();
-      updated[matchIdx] = {
-        ...updated[matchIdx],
-        updatedAt: nowIso,
-        config: safeConfig,
-      };
+      updated[matchIdx] = { ...updated[matchIdx], updatedAt: nowIso, config: safeConfig };
       return { ok: true, preset: updated[matchIdx], presets: updated };
     }
 
@@ -482,70 +327,47 @@
   }
 
   function deletePreset(list, id) {
-    const existing = sanitizePresets(list);
-    return existing.filter((p) => p.id !== id);
+    return sanitizePresets(list).filter((p) => p.id !== id);
+  }
+
+  function storageGet(storageArea, key, fallback) {
+    const area = storageArea || globalScope.chrome?.storage?.local;
+    if (!area || typeof area.get !== 'function') return Promise.resolve(fallback);
+    return new Promise((resolve) => {
+      try {
+        area.get({ [key]: fallback }, (res) => resolve(res ? res[key] : fallback));
+      } catch {
+        resolve(fallback);
+      }
+    });
+  }
+
+  function storageSet(storageArea, key, value) {
+    const area = storageArea || globalScope.chrome?.storage?.local;
+    if (!area || typeof area.set !== 'function') return Promise.resolve(value);
+    return new Promise((resolve) => {
+      try {
+        area.set({ [key]: value }, () => resolve(value));
+      } catch {
+        resolve(value);
+      }
+    });
   }
 
   function loadActiveConfig(storageArea) {
-    const area = storageArea || globalScope.chrome?.storage?.local;
-    if (!area || typeof area.get !== 'function') {
-      return Promise.resolve(cloneDefaultConfig());
-    }
-    return new Promise((resolve) => {
-      try {
-        area.get({ [STORAGE_KEYS.activeConfig]: null }, (res) => {
-          resolve(sanitizeConfig(res ? res[STORAGE_KEYS.activeConfig] : null));
-        });
-      } catch {
-        resolve(cloneDefaultConfig());
-      }
-    });
+    return storageGet(storageArea, STORAGE_KEYS.activeConfig, null).then(sanitizeConfig);
   }
 
   function saveActiveConfig(storageArea, config) {
-    const safe = sanitizeConfig(config);
-    const area = storageArea || globalScope.chrome?.storage?.local;
-    if (!area || typeof area.set !== 'function') {
-      return Promise.resolve(safe);
-    }
-    return new Promise((resolve) => {
-      try {
-        area.set({ [STORAGE_KEYS.activeConfig]: safe }, () => resolve(safe));
-      } catch {
-        resolve(safe);
-      }
-    });
+    return storageSet(storageArea, STORAGE_KEYS.activeConfig, sanitizeConfig(config));
   }
 
   function loadPresets(storageArea) {
-    const area = storageArea || globalScope.chrome?.storage?.local;
-    if (!area || typeof area.get !== 'function') {
-      return Promise.resolve([]);
-    }
-    return new Promise((resolve) => {
-      try {
-        area.get({ [STORAGE_KEYS.presets]: [] }, (res) => {
-          resolve(sanitizePresets(res ? res[STORAGE_KEYS.presets] : []));
-        });
-      } catch {
-        resolve([]);
-      }
-    });
+    return storageGet(storageArea, STORAGE_KEYS.presets, []).then(sanitizePresets);
   }
 
   function savePresets(storageArea, list) {
-    const safe = sanitizePresets(list);
-    const area = storageArea || globalScope.chrome?.storage?.local;
-    if (!area || typeof area.set !== 'function') {
-      return Promise.resolve(safe);
-    }
-    return new Promise((resolve) => {
-      try {
-        area.set({ [STORAGE_KEYS.presets]: safe }, () => resolve(safe));
-      } catch {
-        resolve(safe);
-      }
-    });
+    return storageSet(storageArea, STORAGE_KEYS.presets, sanitizePresets(list));
   }
 
   const api = {
@@ -555,6 +377,7 @@
     FONT_FAMILY_OPTIONS,
     FIELD_BOUNDS,
     DEFAULT_SUBTITLE_CONFIG,
+    getBoundForPath,
     cloneDefaultConfig,
     sanitizeHexColor,
     hexToRgb,

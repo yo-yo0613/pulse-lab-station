@@ -131,6 +131,21 @@
     previewCanvas.style.filter = Renderer.buildCanvasFilterCss(currentConfig);
   }
 
+  function syncRangeBoundsFromConfig() {
+    document.querySelectorAll('.field-range[data-bind]').forEach((wrap) => {
+      const path = wrap.getAttribute('data-bind');
+      if (!path) return;
+      const bound = Config.getBoundForPath(path);
+      if (!bound) return;
+      [wrap.querySelector('input[type="range"]'), wrap.querySelector('input[type="number"]')].forEach((el) => {
+        if (!el) return;
+        el.min = String(bound.min);
+        el.max = String(bound.max);
+        el.step = String(bound.step);
+      });
+    });
+  }
+
   function populateFontOptions() {
     const sel = document.getElementById('fontFamily');
     if (!sel) return;
@@ -446,6 +461,7 @@
 
   async function init() {
     populateFontOptions();
+    syncRangeBoundsFromConfig();
     bindControls();
     currentConfig = await Config.loadActiveConfig(null);
     presets = await Config.loadPresets(null);

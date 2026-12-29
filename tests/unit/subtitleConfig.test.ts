@@ -164,4 +164,48 @@ describe('extension/subtitleConfig.js', () => {
     ).toBe(false);
     expect(SubtitleConfig.importConfigJson(JSON.stringify({ hello: 'world' })).ok).toBe(false);
   });
+
+  it('exposes single-source-of-truth FIELD_BOUNDS for all 18 numeric fields and keeps defaults inside bounds', () => {
+    const def = SubtitleConfig.cloneDefaultConfig();
+    const paths = Object.keys(SubtitleConfig.FIELD_BOUNDS);
+    expect(paths).toHaveLength(18);
+    paths.forEach((p) => {
+      const bound = SubtitleConfig.getBoundForPath(p);
+      expect(bound).not.toBeNull();
+      const [section, key] = p.split('.') as [keyof typeof def, string];
+      const val = (def[section] as Record<string, number>)[key];
+      expect(val).toBeGreaterThanOrEqual(bound.min);
+      expect(val).toBeLessThanOrEqual(bound.max);
+    });
+    expect(SubtitleConfig.getBoundForPath('non.existent')).toBeNull();
+  });
+
+  it('survives preset save -> JSON export -> import -> browser restart persistence round-trip', async () => {
+    const storage = createMemoryStorage();
+    const designerConfig = SubtitleConfig.sanitizeConfig({
+      typography: { fontScalePct: 110, positionBottomPct: 14 },
+      stroke: { enabled: true, color: '#000000', widthScalePct: 50 },
+      animation: { triggerThreshold: 1.6, audioOffsetMs: -80 },
+    });
+
+    const savedPreset = SubtitleConfig.upsertPreset([], '演唱會細黑框', designerConfig);
+    expect(savedPreset.ok).toBe(true);
+    await SubtitleConfig.savePresets(storage, savedPreset.presets);
+
+    const exported = SubtitleConfig.exportConfigJson(
+      savedPreset.preset.config,
+      savedPreset.preset.name
+    );
+    const reimported = SubtitleConfig.importConfigJson(exported);
+    expect(reimported.ok).toBe(true);
+    if (reimported.ok) {
+      await SubtitleConfig.saveActiveConfig(storage, reimported.config);
+    }
+
+    const afterRestartConfig = await SubtitleConfig.loadActiveConfig(storage);
+    const afterRestartPresets = await SubtitleConfig.loadPresets(storage);
+    expect(afterRestartConfig).toEqual(designerConfig);
+    expect(afterRestartPresets).toHaveLength(1);
+    expect(afterRestartPresets[0].name).toBe('演唱會細黑框');
+  });
 });
