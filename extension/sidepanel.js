@@ -200,6 +200,9 @@
       ['fxSpiky', currentConfig.animation.effects.spiky],
       ['fxRipple', currentConfig.animation.effects.ripple],
       ['fxBulge', currentConfig.animation.effects.bulge],
+      ['cohUpright', currentConfig.coordination.upright],
+      ['cohBase', currentConfig.coordination.base],
+      ['cohNoOv', currentConfig.coordination.noOv],
     ];
     checks.forEach(([id, val]) => {
       const el = document.getElementById(id);
@@ -209,7 +212,93 @@
     const primarySel = document.getElementById('primaryEffect');
     if (primarySel) primarySel.value = currentConfig.animation.primaryEffect;
 
+    renderMappingRulesUi();
     applyPreviewCanvasFilter();
+  }
+
+  function renderMappingRulesUi() {
+    const container = document.getElementById('mappingRulesContainer');
+    if (!container || !Array.isArray(Config.MAPPING_RULE_REGISTRY)) return;
+    container.innerHTML = '';
+
+    const step1Metas = Config.MAPPING_RULE_REGISTRY.filter((m) => m.realtimeSupport === 'approx');
+    step1Metas.forEach((meta) => {
+      const rule = Config.findRuleById(currentConfig.rules, meta.id);
+      const card = document.createElement('div');
+      card.className = 'rule-item';
+
+      const head = document.createElement('div');
+      head.className = 'rule-head';
+
+      const left = document.createElement('label');
+      left.style.display = 'flex';
+      left.style.alignItems = 'center';
+      left.style.gap = '6px';
+      left.style.cursor = 'pointer';
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.className = 'toggle';
+      chk.checked = Boolean(rule.on);
+      chk.addEventListener('change', () => {
+        applyConfigChange((cfg) => {
+          const target = cfg.rules.find((r) => r.id === meta.id);
+          if (target) target.on = Boolean(chk.checked);
+        }, true);
+      });
+      const titleSpan = document.createElement('span');
+      titleSpan.textContent = meta.label;
+      left.appendChild(chk);
+      left.appendChild(titleSpan);
+
+      const tag = document.createElement('span');
+      tag.className = 'rule-tag';
+      tag.textContent = '即時近似';
+      tag.title = meta.note;
+
+      head.appendChild(left);
+      head.appendChild(tag);
+      card.appendChild(head);
+
+      const bounds = document.createElement('div');
+      bounds.className = 'rule-bounds';
+
+      if (rule.outMin !== undefined) {
+        const minBox = document.createElement('label');
+        minBox.className = 'rule-bound-box';
+        minBox.textContent = `最小(${meta.outUnit || '值'})`;
+        const minIn = document.createElement('input');
+        minIn.type = 'number';
+        minIn.step = meta.id === 'crack' ? '0.1' : meta.id === 'weight' ? '100' : '2';
+        minIn.value = String(rule.outMin);
+        minIn.addEventListener('change', () => {
+          applyConfigChange((cfg) => {
+            const target = cfg.rules.find((r) => r.id === meta.id);
+            if (target) target.outMin = Number(minIn.value);
+          }, true);
+        });
+        minBox.appendChild(minIn);
+        bounds.appendChild(minBox);
+      }
+
+      const maxBox = document.createElement('label');
+      maxBox.className = 'rule-bound-box';
+      maxBox.textContent = `最大(${meta.outUnit || '值'})`;
+      const maxIn = document.createElement('input');
+      maxIn.type = 'number';
+      maxIn.step = meta.id === 'crack' ? '0.1' : meta.id === 'weight' ? '100' : '2';
+      maxIn.value = String(rule.outMax);
+      maxIn.addEventListener('change', () => {
+        applyConfigChange((cfg) => {
+          const target = cfg.rules.find((r) => r.id === meta.id);
+          if (target) target.outMax = Number(maxIn.value);
+        }, true);
+      });
+      maxBox.appendChild(maxIn);
+      bounds.appendChild(maxBox);
+
+      card.appendChild(bounds);
+      container.appendChild(card);
+    });
   }
 
   function renderPresetOptions(selectedId) {
@@ -294,6 +383,9 @@
     bindCheckbox('fxSpiky', 'animation.effects.spiky', true);
     bindCheckbox('fxRipple', 'animation.effects.ripple', true);
     bindCheckbox('fxBulge', 'animation.effects.bulge', true);
+    bindCheckbox('cohUpright', 'coordination.upright', true);
+    bindCheckbox('cohBase', 'coordination.base', false);
+    bindCheckbox('cohNoOv', 'coordination.noOv', false);
 
     const primarySel = document.getElementById('primaryEffect');
     primarySel?.addEventListener('change', () => {

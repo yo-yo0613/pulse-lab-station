@@ -165,10 +165,10 @@ describe('extension/subtitleConfig.js', () => {
     expect(SubtitleConfig.importConfigJson(JSON.stringify({ hello: 'world' })).ok).toBe(false);
   });
 
-  it('exposes single-source-of-truth FIELD_BOUNDS for all 18 numeric fields and keeps defaults inside bounds', () => {
+  it('exposes single-source-of-truth FIELD_BOUNDS for all 22 numeric fields and keeps defaults inside bounds', () => {
     const def = SubtitleConfig.cloneDefaultConfig();
     const paths = Object.keys(SubtitleConfig.FIELD_BOUNDS);
-    expect(paths).toHaveLength(18);
+    expect(paths).toHaveLength(22);
     paths.forEach((p) => {
       const bound = SubtitleConfig.getBoundForPath(p);
       expect(bound).not.toBeNull();

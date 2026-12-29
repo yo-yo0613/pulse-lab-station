@@ -8,6 +8,8 @@
  * 所有輸出色彩均依組長要求維持純白 (#FFFFFF)，不含任何橘黃色。
  */
 
+import { findRuleById, mapRuleValue, selectCharEffectsByBudget } from '../shared/subtitleRules';
+
 export interface ShysExactRule {
   id: string;
   on: boolean;
@@ -99,10 +101,6 @@ const BKEY: Record<string, 'crack' | 'pr' | 'breath' | 'vib' | 'shake'> = {
   shake: 'shake',
 };
 
-function clamp(v: number, a: number, b: number): number {
-  return Math.min(b, Math.max(a, v));
-}
-
 function mean(arr: number[]): number {
   if (arr.length === 0) return 0;
   return arr.reduce((s, v) => s + v, 0) / arr.length;
@@ -115,15 +113,11 @@ function sd(arr: number[]): number {
 }
 
 function mapRule(v: number, r: ShysExactRule): number {
-  const inMin = r.inMin ?? 0;
-  const inMax = r.inMax ?? 1;
-  const outMin = r.outMin ?? 0;
-  const outMax = r.outMax;
-  return outMin + clamp((v - inMin) / (inMax - inMin || 1), 0, 1) * (outMax - outMin);
+  return mapRuleValue(v, r);
 }
 
 function findRule(rules: ShysExactRule[], id: string): ShysExactRule {
-  return rules.find((r) => r.id === id) || { id, on: false, outMax: 0 };
+  return findRuleById(rules, id);
 }
 
 function fv(c: ShysRawChar, id: string, rules: ShysExactRule[]): number {
@@ -248,9 +242,7 @@ export function analyzeTakeExact(
     if (want(shakeRule, c.shake > 0.05)) list.push('shake');
     if (want(blurRule, c.breath > 0.05)) list.push('blur');
 
-    list.sort((a, b) => Number(ov[b] === 1) - Number(ov[a] === 1));
-    const forcedCount = list.filter((x) => ov[x] === 1).length;
-    c.fx = new Set(list.slice(0, Math.max(coh.budget, forcedCount)));
+    c.fx = selectCharEffectsByBudget(list, coh.budget, ov);
   });
 
   return { tl, end: s, mDb, mF0: 100 * Math.pow(2, mSt / 12) };

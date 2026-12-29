@@ -113,6 +113,15 @@
 
     const cfg = options?.config || null;
     const animCfg = cfg?.animation || null;
+    const cohCfg = cfg?.coordination || null;
+    const rulesList = Array.isArray(cfg?.rules) ? cfg.rules : [];
+    const findRule = (id) => rulesList.find((r) => r && r.id === id) || null;
+    const crackRule = findRule('crack');
+    const sxRule = findRule('sx');
+    const weightRule = findRule('weight');
+    const maxHighlights = cohCfg && typeof cohCfg.highlight === 'number' ? cohCfg.highlight : 2;
+    const sxMaxScale = sxRule && sxRule.on ? clamp((sxRule.outMax || 220) / 100, 1.0, 2.5) : 1.0;
+    const emphWeight = weightRule && weightRule.on ? clamp(weightRule.outMax || 900, 500, 900) : 900;
     const sensitivity = clamp(
       options?.sensitivity ?? animCfg?.sensitivity ?? 1.15,
       0.5,
@@ -217,7 +226,7 @@
       const ratio = (stats.peakRms / baseAvg) * sensitivity;
       const isPunct = /[，。！？、,.!?…\s]/.test(ch);
 
-      const isPeak = animEnabled && !isPunct && ratio > triggerThreshold && peakCount < 2;
+      const isPeak = animEnabled && !isPunct && ratio > triggerThreshold && peakCount < maxHighlights;
       const isSustained =
         animEnabled &&
         !isPunct &&
@@ -236,7 +245,7 @@
 
       if (isPeak) {
         peakCount += 1;
-        let peakFx = 'spiky';
+        let peakFx = crackRule && !crackRule.on ? 'none' : 'spiky';
         let peakFxAmt = 0.48 + 0.16 * gain;
         if (primaryEffect !== 'auto') {
           peakFx = effectsAllowed[primaryEffect] ? primaryEffect : 'none';
@@ -249,7 +258,7 @@
           idx,
           sizeMul: (1.34 + clamp((ratio - 1.4) * 0.3, 0, 0.22) * gain) * scaleFactor,
           sx: 1.04,
-          weight: 900,
+          weight: emphWeight,
           yOff: -9 * gain,
           rot: (seededRnd(idx * 13 + 5) > 0.5 ? 1 : -1) * (4 + 2.5 * gain),
           alpha: 1,
@@ -261,12 +270,13 @@
       if (isSustained) {
         stretchCount += 1;
         const allowBulge = effectsAllowed.bulge && isDemo && ratio > Math.max(1.18, triggerThreshold - 0.13);
+        const stretchedSx = sxRule && !sxRule.on ? 1.0 : Math.min(sxMaxScale, 1.32 + 0.2 * gain);
         return {
           ch,
           idx,
           sizeMul: (1.14 + 0.14 * gain) * Math.max(1, scaleFactor * 0.95),
-          sx: 1.32 + 0.2 * gain,
-          weight: 800,
+          sx: stretchedSx,
+          weight: Math.min(emphWeight, 800),
           yOff: -4 * gain,
           rot: -3 * gain,
           alpha: 1,

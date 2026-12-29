@@ -59,6 +59,7 @@
   let stretchCountInLine = 0;
   let tenseCountInLine = 0;
   let sustainedHighSec = 0;
+  let smoothedRatio = 1.0;
   let canvasCssWidth = 960;
   let canvasCssHeight = 220;
 
@@ -552,7 +553,12 @@
         }
 
         const avgRms = selfNormalizer.getAverage();
-        const ratio = isManualBurst ? 1.95 : (rms / avgRms) * sensitivity;
+        const rawRatio = isManualBurst ? 1.95 : (rms / avgRms) * sensitivity;
+        const smoothFactor = activeConfig?.coordination ? clamp(activeConfig.coordination.smooth, 0, 0.95) : 0.55;
+        smoothedRatio = isManualBurst
+          ? rawRatio
+          : smoothedRatio * (smoothFactor * 0.5) + rawRatio * (1 - smoothFactor * 0.5);
+        const ratio = smoothedRatio;
         const isDemo = dramaMode === 'demo';
         const gain = isDemo ? 1.0 : 0.65;
 
@@ -575,6 +581,15 @@
           st.bornAt = now;
 
           const animCfg = activeConfig ? activeConfig.animation : null;
+          const cohCfg = activeConfig ? activeConfig.coordination : null;
+          const rulesList = Array.isArray(activeConfig?.rules) ? activeConfig.rules : [];
+          const findRule = (id) => rulesList.find((r) => r && r.id === id) || null;
+          const crackRule = findRule('crack');
+          const sxRule = findRule('sx');
+          const weightRule = findRule('weight');
+          const maxHighlights = cohCfg && typeof cohCfg.highlight === 'number' ? cohCfg.highlight : 2;
+          const sxMaxScale = sxRule && sxRule.on ? clamp((sxRule.outMax || 220) / 100, 1.0, 2.5) : 1.0;
+          const emphWeight = weightRule && weightRule.on ? clamp(weightRule.outMax || 900, 500, 900) : 900;
           const animEnabled = animCfg ? animCfg.enabled !== false : true;
           const threshold = animCfg ? animCfg.triggerThreshold : 1.45;
           const effectsAllowed = animCfg ? animCfg.effects : { spiky: true, ripple: true, bulge: true };
@@ -583,7 +598,7 @@
           const baseWeight = activeConfig ? activeConfig.typography.fontWeight : 600;
 
           const isPunct = /[，。！？、,.!?…\s]/.test(st.ch);
-          const isPeak = animEnabled && !isPunct && (isManualBurst || ratio > threshold) && peakCountInLine < 2;
+          const isPeak = animEnabled && !isPunct && (isManualBurst || ratio > threshold) && peakCountInLine < maxHighlights;
           const isSustained =
             animEnabled &&
             !isPunct &&
@@ -604,7 +619,7 @@
           if (isPeak) {
             peakCountInLine += 1;
             spikeTriggeredAtMs = now;
-            let peakFx = 'spiky';
+            let peakFx = crackRule && !crackRule.on ? 'none' : 'spiky';
             let peakFxAmt = 0.48 + 0.16 * gain;
             if (primaryEffect !== 'auto') {
               peakFx = effectsAllowed[primaryEffect] ? primaryEffect : 'none';
@@ -614,7 +629,7 @@
             }
             st.sizeMul = (1.34 + clamp((ratio - 1.4) * 0.3, 0, 0.22) * gain) * scaleFactor;
             st.sx = 1.04;
-            st.weight = 900;
+            st.weight = emphWeight;
             st.yOff = -9 * gain;
             st.rot = (shysRnd(activeIdx * 13 + 5) > 0.5 ? 1 : -1) * (4 + 2.5 * gain);
             st.fx = peakFx;
@@ -624,8 +639,8 @@
             stretchCountInLine += 1;
             const allowBulge = effectsAllowed.bulge && isDemo && ratio > Math.max(1.18, threshold - 0.13);
             st.sizeMul = (1.14 + 0.14 * gain) * Math.max(1, scaleFactor * 0.95);
-            st.sx = 1.32 + 0.2 * gain;
-            st.weight = 800;
+            st.sx = sxRule && !sxRule.on ? 1.0 : Math.min(sxMaxScale, 1.32 + 0.2 * gain);
+            st.weight = Math.min(emphWeight, 800);
             st.yOff = -4 * gain;
             st.rot = -3 * gain;
             st.fx = allowBulge ? 'bulge' : 'none';

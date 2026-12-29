@@ -1,4 +1,5 @@
 import { hexToRgb, sanitizeConfig, type SubtitleConfig } from './subtitleConfig';
+import { computeBaselineOffsetPx, computeNoOverlapAdvancePx, findRuleById } from './subtitleRules';
 import {
   drawBulgeGlyph,
   drawLiquifyGlyph,
@@ -103,7 +104,16 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
   }
 
   const fontScale = cfg.typography.fontScalePct / 100;
-  const baseSize = shysClamp(Math.round(W * 0.038 * fontScale), 18, 76);
+  const coh = cfg.coordination;
+  const sizeRule = findRuleById(cfg.rules, 'size');
+  const crackRule = findRuleById(cfg.rules, 'crack');
+  const minFontPx = sizeRule.on
+    ? Math.max(16, Math.round((sizeRule.outMin ?? 38) * 0.55 * fontScale))
+    : 18;
+  const maxFontPx = sizeRule.on
+    ? Math.max(minFontPx + 8, Math.round((sizeRule.outMax ?? 100) * 0.74 * fontScale))
+    : Math.round(74 * fontScale);
+  const baseSize = shysClamp(Math.round(W * 0.038 * fontScale), minFontPx, Math.min(maxFontPx, 76));
   const isDemo = (dramaMode || 'demo') === 'demo';
   const maxLineW = W * 0.88;
   const letterGap = cfg.typography.letterSpacingPx;
@@ -111,28 +121,29 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
   const animEnabled = cfg.animation.enabled;
   const speedMul = cfg.animation.speedPct / 100;
   const intensityMul = cfg.animation.intensityPct / 100;
+  const crackScale = crackRule.on ? shysClamp((crackRule.outMax || 1.6) / 1.6, 0.2, 2.0) : 0;
   const rgb = hexToRgb(cfg.typography.color);
   const fontFamily = cfg.typography.fontFamily;
   const scratchCanvas =
     fxCanvas || sharedFxCanvas || (sharedFxCanvas = document.createElement('canvas'));
 
   const items = charStates.map((st) => {
-    const effectiveSizeMul = animEnabled ? st.sizeMul : 1.0;
+    const effectiveSizeMul = animEnabled && sizeRule.on ? st.sizeMul : 1.0;
     const effectiveSx = animEnabled ? st.sx : 1.0;
-    const effectiveFx = animEnabled ? st.fx : 'none';
+    const effectiveFx = animEnabled
+      ? st.fx === 'spiky' && !crackRule.on
+        ? 'none'
+        : st.fx
+      : 'none';
     const sz = shysClamp(
       Math.round(baseSize * effectiveSizeMul),
-      16,
-      isDemo ? Math.round(74 * fontScale) : Math.round(58 * fontScale)
+      minFontPx,
+      isDemo ? maxFontPx : Math.min(maxFontPx, Math.round(58 * fontScale))
     );
     const w =
       st.ch === ' '
         ? sz * 0.35
-        : Math.max(
-            8,
-            sz * effectiveSx +
-              (effectiveFx === 'spiky' ? sz * 0.42 + Math.max(0, letterGap - 6) : letterGap)
-          );
+        : computeNoOverlapAdvancePx(sz, effectiveSx, effectiveFx, letterGap, coh.noOv);
     return { st, sz, w, effectiveSx, effectiveFx };
   });
 
@@ -141,6 +152,7 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
   const renderedW = totalW * fitScale;
   let curX = (W - renderedW) / 2;
   const baseY = H * shysClamp(0.68 - (cfg.typography.lineHeight - 1.25) * 0.08, 0.48, 0.78);
+  const maxDrawSz = items.reduce((m, it) => Math.max(m, Math.max(16, it.sz * fitScale)), 16);
   const T = (now / 1000) * speedMul;
 
   for (let i = 0; i < items.length; i++) {
@@ -157,11 +169,12 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
     const pop = animEnabled ? shysEase(age / popDur) : 1;
     const enterY = animEnabled ? (1 - pop) * 14 : 0;
     const yOff = animEnabled ? st.yOff * fitScale : 0;
-    const cy = baseY + yOff + enterY;
+    const baseAlignOff = computeBaselineOffsetPx(maxDrawSz, drawSz, coh.base, coh.bm);
+    const cy = baseY + yOff + enterY + baseAlignOff;
 
     ctx.save();
     ctx.translate(cx, cy);
-    if (animEnabled && st.rot !== 0) {
+    if (animEnabled && !coh.upright && st.rot !== 0) {
       ctx.rotate((st.rot * Math.PI) / 180);
     }
 
@@ -178,9 +191,10 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
       const amt = shysClamp(
         st.fxAmt *
           intensityMul *
+          crackScale *
           (spikeEnv && spikeEnv.active ? 0.85 + 0.45 * spikeEnv.amplitude : 0.72),
         0.2,
-        1.15
+        1.45
       );
       const dim = drawSpikyGlyph(
         scratchCanvas,

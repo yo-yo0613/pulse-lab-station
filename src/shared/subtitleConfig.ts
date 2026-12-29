@@ -1,3 +1,24 @@
+import {
+  cloneDefaultCoherence,
+  cloneDefaultRules,
+  computeBaselineOffsetPx,
+  computeNoOverlapAdvancePx,
+  COORDINATION_REGISTRY,
+  DEFAULT_COHERENCE,
+  DEFAULT_RULES,
+  EFFECT_PRIORITY,
+  findRuleById,
+  MAPPING_RULE_REGISTRY,
+  mapRuleValue,
+  sanitizeCoherence,
+  sanitizeRules,
+  selectCharEffectsByBudget,
+  type SubtitleCoherence,
+  type SubtitleRule,
+} from './subtitleRules';
+
+export type { SubtitleCoherence, SubtitleRule };
+
 export interface FieldBound {
   min: number;
   max: number;
@@ -52,6 +73,8 @@ export interface SubtitleConfig {
     triggerThreshold: number;
     audioOffsetMs: number;
   };
+  rules: SubtitleRule[];
+  coordination: SubtitleCoherence;
 }
 
 export interface SubtitlePreset {
@@ -143,6 +166,8 @@ export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = Object.freeze({
     triggerThreshold: 1.45,
     audioOffsetMs: -80,
   }),
+  rules: DEFAULT_RULES as SubtitleRule[],
+  coordination: DEFAULT_COHERENCE,
 });
 
 // 單一真實來源（Single Source of Truth）：同時驅動網頁後台、Chrome Side Panel 與 sanitizeConfig
@@ -165,6 +190,10 @@ export const FIELD_BOUNDS: Readonly<Record<string, FieldBound>> = Object.freeze(
   'animation.sensitivity': { min: 0.5, max: 2.2, step: 0.05 },
   'animation.triggerThreshold': { min: 1.05, max: 2.2, step: 0.05 },
   'animation.audioOffsetMs': { min: -500, max: 500, step: 10 },
+  'coordination.smooth': { min: 0, max: 1, step: 0.05 },
+  'coordination.highlight': { min: 0, max: 6, step: 1 },
+  'coordination.budget': { min: 1, max: 5, step: 1 },
+  'coordination.bm': { min: 0, max: 1, step: 0.05 },
 });
 
 export function getBoundForPath(path: string): FieldBound | null {
@@ -221,6 +250,8 @@ export function cloneDefaultConfig(): SubtitleConfig {
       ...DEFAULT_SUBTITLE_CONFIG.animation,
       effects: { ...DEFAULT_SUBTITLE_CONFIG.animation.effects },
     },
+    rules: cloneDefaultRules(),
+    coordination: cloneDefaultCoherence(),
   };
 }
 
@@ -251,6 +282,28 @@ export function sanitizeConfig(raw: unknown): SubtitleConfig {
     string,
     unknown
   >;
+  const rawCoh = obj.coordination ?? obj.coh;
+  const sanitizedRules = sanitizeRules(obj.rules);
+  const sanitizedCoh = sanitizeCoherence(rawCoh);
+
+  const letterSpacingPx = clampField(
+    t.letterSpacingPx ??
+      (rawCoh && typeof rawCoh === 'object'
+        ? (rawCoh as Record<string, unknown>).space
+        : undefined),
+    'typography.letterSpacingPx',
+    def.typography.letterSpacingPx,
+    1
+  );
+  sanitizedCoh.space = letterSpacingPx;
+
+  const audioOffsetMs = clampField(
+    a.audioOffsetMs,
+    'animation.audioOffsetMs',
+    def.animation.audioOffsetMs,
+    0
+  );
+  sanitizedCoh.off = Math.round((audioOffsetMs / 1000) * 1000) / 1000;
 
   const snappedWeight =
     Math.round(
@@ -269,12 +322,7 @@ export function sanitizeConfig(raw: unknown): SubtitleConfig {
       ),
       fontWeight: clampNumber(snappedWeight, 400, 900, def.typography.fontWeight),
       color: sanitizeHexColor(t.color, def.typography.color),
-      letterSpacingPx: clampField(
-        t.letterSpacingPx,
-        'typography.letterSpacingPx',
-        def.typography.letterSpacingPx,
-        1
-      ),
+      letterSpacingPx,
       lineHeight: clampField(t.lineHeight, 'typography.lineHeight', def.typography.lineHeight, 2),
       positionBottomPct: clampField(
         t.positionBottomPct,
@@ -328,13 +376,10 @@ export function sanitizeConfig(raw: unknown): SubtitleConfig {
         def.animation.triggerThreshold,
         2
       ),
-      audioOffsetMs: clampField(
-        a.audioOffsetMs,
-        'animation.audioOffsetMs',
-        def.animation.audioOffsetMs,
-        0
-      ),
+      audioOffsetMs,
     },
+    rules: sanitizedRules,
+    coordination: sanitizedCoh,
   };
 }
 
@@ -411,10 +456,19 @@ export function importConfigJson(
   }
 
   const candidate = nestedCfg || obj;
-  if (!candidate.typography && !candidate.stroke && !candidate.shadow && !candidate.animation) {
+  if (
+    !candidate.typography &&
+    !candidate.stroke &&
+    !candidate.shadow &&
+    !candidate.animation &&
+    !candidate.rules &&
+    !candidate.coordination &&
+    !candidate.coh
+  ) {
     return {
       ok: false,
-      error: '找不到任何字幕設定欄位（typography / stroke / shadow / animation）。',
+      error:
+        '找不到任何字幕設定欄位（typography / stroke / shadow / animation / rules / coordination）。',
     };
   }
 
@@ -568,6 +622,20 @@ export const ShysSubtitleConfigApi = {
   saveActiveConfig,
   loadPresets,
   savePresets,
+  MAPPING_RULE_REGISTRY,
+  COORDINATION_REGISTRY,
+  EFFECT_PRIORITY,
+  DEFAULT_RULES,
+  DEFAULT_COHERENCE,
+  cloneDefaultRules,
+  cloneDefaultCoherence,
+  findRuleById,
+  mapRuleValue,
+  sanitizeRules,
+  sanitizeCoherence,
+  selectCharEffectsByBudget,
+  computeBaselineOffsetPx,
+  computeNoOverlapAdvancePx,
 };
 
 export default ShysSubtitleConfigApi;

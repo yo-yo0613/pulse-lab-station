@@ -319,7 +319,85 @@
         </div>
       </details>
 
-      <!-- 4. 預設組合與匯入匯出 Presets -->
+      <!-- 4. 對應規則 Mapping Rules (Step 1 即時可行項) -->
+      <details class="sp-card">
+        <summary><span>🎛 對應規則（聲音 → 視覺）</span><span class="sp-summary-hint">Step 1 即時近似</span></summary>
+        <div class="sp-body">
+          <div id="mappingRulesContainer" class="rules-list"></div>
+          <p class="sp-note">
+            ⓘ 音高（y）、停頓留白（gap）、氣音（blur）、漸弱（fadeout）列於 Step 2；字內液化（warp）、真顫音（vib/shake）、中文聲調（tone）與 13 種人工事件僅於網頁離線模式支援，此處不放無效開關。
+          </p>
+        </div>
+      </details>
+
+      <!-- 5. 協調規則 Coordination Rules (Step 1 整句排版) -->
+      <details class="sp-card">
+        <summary><span>📐 協調規則（整句排版防亂）</span><span class="sp-summary-hint">對齊、防重疊、上限</span></summary>
+        <div class="sp-body">
+          <div class="field-range" data-bind="coordination.smooth" data-unit="">
+            <div class="field-head">
+              <label for="cohSmooth">平滑化（即時 EMA 近似）</label>
+              <div class="num-wrap">
+                <input id="cohSmoothNum" type="number" />
+              </div>
+            </div>
+            <input id="cohSmooth" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="coordination.highlight" data-unit="個">
+            <div class="field-head">
+              <label for="cohHighlight">整句最多強調字數</label>
+              <div class="num-wrap">
+                <input id="cohHighlightNum" type="number" />
+                <span class="unit">個</span>
+              </div>
+            </div>
+            <input id="cohHighlight" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="coordination.budget" data-unit="種">
+            <div class="field-head">
+              <label for="cohBudget">每個字最多特效數</label>
+              <div class="num-wrap">
+                <input id="cohBudgetNum" type="number" />
+                <span class="unit">種</span>
+              </div>
+            </div>
+            <input id="cohBudget" type="range" />
+          </div>
+
+          <div class="field-inline">
+            <label for="cohUpright">文字保持正向（停用旋轉傾斜）</label>
+            <input id="cohUpright" type="checkbox" class="toggle" />
+          </div>
+
+          <div class="field-inline">
+            <label for="cohBase">文字底部對齊</label>
+            <input id="cohBase" type="checkbox" class="toggle" />
+          </div>
+
+          <div class="field-range" data-bind="coordination.bm" data-unit="">
+            <div class="field-head">
+              <label for="cohBm">底部對齊程度（0 置中 ～ 1 貼底）</label>
+              <div class="num-wrap">
+                <input id="cohBmNum" type="number" />
+              </div>
+            </div>
+            <input id="cohBm" type="range" />
+          </div>
+
+          <div class="field-inline">
+            <label for="cohNoOv">自動避免重疊（展開大字自動推開）</label>
+            <input id="cohNoOv" type="checkbox" class="toggle" />
+          </div>
+
+          <p class="sp-note">
+            ⓘ 字距與時間微調已共用上方「文字設定」與「動態特效」單一欄位，避免重複設定；語調曲線與停頓換句列於 Step 2；整句液化（lineWarp / tex）保留於網頁離線模式。
+          </p>
+        </div>
+      </details>
+
+      <!-- 6. 預設組合與匯入匯出 Presets -->
       <details class="sp-card">
         <summary><span>★ 預設組合與匯入／匯出</span><span class="sp-summary-hint">儲存、分享設定檔</span></summary>
         <div class="sp-body">
