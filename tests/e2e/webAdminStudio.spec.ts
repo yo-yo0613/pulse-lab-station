@@ -68,6 +68,14 @@ test.describe('Web Admin Studio Interactive QA (?mode=admin)', () => {
     const afterFilter = await previewCanvas.evaluate((el) => (el as HTMLElement).style.filter);
     expect(afterFilter).not.toBe(beforeFilter);
 
+    // 5. Switch preset to Event Showcase (14 events) and verify preview + event badges update live
+    const presetSelect = page.getByTestId('admin-preset-select');
+    await presetSelect.selectOption('events');
+    await expect(page.getByText('ev:explode')).toBeVisible();
+    await expect(page.getByText('ev:fisheye')).toBeVisible();
+    await expect(page.getByText('ev:kaiti')).toBeVisible();
+    await expect(page.getByText('ev:surprise')).toBeVisible();
+
     expect(pageErrors).toEqual([]);
   });
 });

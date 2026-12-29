@@ -33,11 +33,188 @@ import {
 } from '../../shared/subtitleRules';
 import { buildCanvasFilterCss, renderSubtitleFrame, type SubtitleCharState } from '../../shared/subtitleRenderer';
 import { EXTENSION_REALTIME_PROFILE, WEB_QUALITY_PROFILE } from '../../shared/glyphFxCore';
-import { analyzeTakeExact, computeVisualExact } from '../../core/shysExactEngine';
+import {
+  analyzeTakeExact,
+  applyWholeLineLiquify,
+  computeVisualExact,
+  type ShysAnalyzedChar,
+  type ShysRawChar,
+} from '../../core/shysExactEngine';
 import { SHYS_SPEC_PRESETS } from './ShysSpecPreviewStage';
 
 const LS_CONFIG_KEY = 'shys_web_admin_active_config_v1';
 const LS_PRESETS_KEY = 'shys_web_admin_presets_v1';
+
+// 包含全部 14 種事件標記的測試範例，方便設計組員在網頁後台逐項驗證事件規則
+export const ADMIN_EVENT_SHOWCASE_PRESET: { id: string; label: string; chars: ShysRawChar[] } = {
+  id: 'events',
+  label: '事件全覽｜炸風魚衝斷回飄晃碰弱抖楷吼驚',
+  chars: [
+    { c: '炸', gap: 0, d: 0.25, f0: 290, db: 92, tone: 4, pr: 4, breath: 0, vib: 0, shake: 0.3, crack: 0.7, ev: 'explode' },
+    { c: '風', gap: 0.05, d: 0.25, f0: 210, db: 74, tone: 1, pr: 2, breath: 0.3, vib: 0, shake: 0, crack: 0, ev: 'wind' },
+    { c: '魚', gap: 0.05, d: 0.3, f0: 240, db: 80, tone: 2, pr: 3, breath: 0, vib: 0, shake: 0, crack: 0, ev: 'fisheye' },
+    { c: '衝', gap: 0.05, d: 0.25, f0: 310, db: 90, tone: 1, pr: 3, breath: 0, vib: 0, shake: 0, crack: 0, ev: 'zoom' },
+    { c: '斷', gap: 0.3, d: 0.2, f0: 260, db: 84, tone: 4, pr: 2, breath: 0, vib: 0, shake: 0, crack: 0, ev: 'snap' },
+    { c: '回', gap: 0.05, d: 0.35, f0: 200, db: 75, tone: 2, pr: 2, breath: 0.2, vib: 0, shake: 0, crack: 0, ev: 'echo' },
+    { c: '飄', gap: 0.05, d: 0.35, f0: 220, db: 70, tone: 1, pr: 3, breath: 0.4, vib: 0, shake: 0, crack: 0, ev: 'drift' },
+    { c: '晃', gap: 0.05, d: 0.3, f0: 215, db: 76, tone: 4, pr: 4, breath: 0, vib: 0, shake: 0, crack: 0, ev: 'sway' },
+    { c: '碰', gap: 0.05, d: 0.22, f0: 280, db: 88, tone: 4, pr: 2, breath: 0, vib: 0, shake: 0.3, crack: 0, ev: 'clank' },
+    { c: '弱', gap: 0.05, d: 0.3, f0: 150, db: 52, tone: 4, pr: 1, breath: 0.7, vib: 0, shake: 0, crack: 0, ev: 'fadeout' },
+    { c: '抖', gap: 0.05, d: 0.25, f0: 230, db: 78, tone: 3, pr: 2, breath: 0, vib: 0.6, shake: 0.8, crack: 0, ev: 'tremble' },
+    { c: '楷', gap: 0.05, d: 0.25, f0: 190, db: 72, tone: 3, pr: 1, breath: 0, vib: 0, shake: 0, crack: 0, ev: 'kaiti' },
+    { c: '吼', gap: 0.3, d: 0.4, f0: 330, db: 96, tone: 3, pr: 5, breath: 0, vib: 0.2, shake: 0.7, crack: 0.9, ev: 'roar' },
+    { c: '驚', gap: 0.05, d: 0.3, f0: 340, db: 90, tone: 1, pr: 6, breath: 0, vib: 0, shake: 0, crack: 0, ev: 'surprise' },
+  ],
+};
+
+export const ADMIN_PREVIEW_PRESETS = [...SHYS_SPEC_PRESETS, ADMIN_EVENT_SHOWCASE_PRESET];
+
+export function buildOfflinePreviewStates(
+  analyzedChars: ShysAnalyzedChar[],
+  config: SubtitleConfig,
+  now: number
+): SubtitleCharState[] {
+  const scaleFactor = config.animation.scalePct / 135;
+  const allowSpiky = config.animation.effects.spiky;
+  const allowRipple = config.animation.effects.ripple;
+  const allowBulge = config.animation.effects.bulge;
+
+  return analyzedChars.map((node, idx) => {
+    const v = computeVisualExact(node, config.rules, config.coordination);
+    let sizeMul = (v.size / 46) * (node.emph ? scaleFactor : 1);
+    const sx = v.sx;
+    let sy = 1;
+    let yOff = v.y;
+    let txOff = 0;
+    let rot = v.rot;
+    let alpha = v.light ? 0.82 : 0.98;
+    const blur = v.blur;
+    let shakePx = v.shake;
+    const vibPx = v.vib;
+    let echoPx = 0;
+    let fontOverride: string | undefined;
+
+    let fx: SubtitleCharState['fx'] = 'none';
+    let fxAmt = 0;
+
+    if (v.crack > 0 && allowSpiky) {
+      fx = 'spiky';
+      fxAmt = v.crack;
+    } else if (v.warp > 0) {
+      fx = 'liquify';
+      fxAmt = v.warp;
+    } else if (v.vib > 0 && allowRipple) {
+      fx = 'ripple';
+      fxAmt = Math.max(1.0, v.vib * 0.45);
+    }
+
+    // 14 項事件規則直接接入（僅在該字有對應 evx 且規則啟用時生效）
+    const evId = node.evx;
+    if (evId) {
+      const evRule = findRuleById(config.rules, evId);
+      if (evRule.on) {
+        const mag = Number.isFinite(evRule.outMax) ? evRule.outMax : 1;
+        switch (evId) {
+          case 'fadeout':
+            alpha = Math.max(0.28, alpha - Math.max(1, node.fadeIdx) * 0.22);
+            break;
+          case 'explode':
+            if (allowSpiky) {
+              fx = 'spiky';
+              fxAmt = Math.max(fxAmt, Math.min(1.5, mag / 100 || 0.85));
+            }
+            txOff += (idx % 2 === 0 ? -1 : 1) * Math.min(18, mag * 0.14);
+            yOff -= Math.min(14, mag * 0.1);
+            break;
+          case 'wind':
+            txOff += Math.min(24, mag * 0.28);
+            rot += 8;
+            break;
+          case 'fisheye':
+            if (allowBulge) {
+              fx = 'bulge';
+              fxAmt = Math.min(0.85, Math.max(0.25, mag > 1 ? mag / 100 : mag || 0.45));
+            }
+            break;
+          case 'zoom':
+            sizeMul *= 1 + Math.min(0.45, mag / 180 || 0.25);
+            sy *= 1.12;
+            break;
+          case 'snap':
+            txOff += Math.min(14, mag * 0.2 || 6);
+            alpha = Math.min(alpha, 0.72);
+            break;
+          case 'echo':
+            echoPx = Math.max(4, Math.min(28, mag * 0.4 || 10));
+            break;
+          case 'drift':
+            txOff += Math.sin(idx * 1.4 + 0.5) * Math.min(22, mag * 0.35 || 10);
+            break;
+          case 'sway':
+            rot += (idx % 2 === 0 ? 1 : -1) * Math.min(24, mag || 12);
+            break;
+          case 'clank':
+            txOff += (idx % 2 === 0 ? -1 : 1) * Math.min(14, mag * 0.25 || 6);
+            break;
+          case 'tremble':
+            if (allowRipple) {
+              fx = 'ripple';
+              fxAmt = Math.max(fxAmt, 2.2);
+            }
+            shakePx = Math.max(shakePx, 4);
+            break;
+          case 'kaiti':
+            fontOverride = '"DFKai-SB", "BiauKai", "標楷體", serif';
+            break;
+          case 'roar':
+            if (allowSpiky) {
+              fx = 'spiky';
+              fxAmt = Math.max(fxAmt, 1.1);
+            }
+            sizeMul *= 1.18;
+            shakePx = Math.max(shakePx, 5);
+            break;
+          case 'surprise':
+            yOff -= Math.min(20, mag * 0.3 || 10);
+            sy *= 1.15;
+            break;
+        }
+      }
+    }
+
+    if (config.animation.primaryEffect !== 'auto' && fx !== 'none') {
+      if (config.animation.effects[config.animation.primaryEffect]) {
+        fx = config.animation.primaryEffect;
+        fxAmt = fx === 'ripple' ? 2.4 : fx === 'bulge' ? 0.45 : Math.max(0.65, fxAmt);
+      } else {
+        fx = 'none';
+        fxAmt = 0;
+      }
+    }
+
+    return {
+      ch: node.c,
+      idx,
+      bornAt: now,
+      sizeMul,
+      sx,
+      sy,
+      weight: v.weight,
+      yOff,
+      txOff,
+      ml: v.ml,
+      rot,
+      alpha,
+      blur,
+      shakePx,
+      vibPx,
+      echoPx,
+      fontOverride,
+      fx,
+      fxAmt,
+    };
+  });
+}
 
 type AdminTab = 'typography' | 'animation' | 'mapping' | 'coordination' | 'presets';
 
@@ -114,13 +291,18 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
   const [presets, setPresets] = useState<SubtitlePreset[]>(loadSavedPresets);
   const [presetName, setPresetName] = useState('');
   const [selectedPresetId, setSelectedPresetId] = useState('');
-  const [previewText, setPreviewText] = useState('我真的不想再說第二遍了！');
+  const [previewPresetId, setPreviewPresetId] = useState<string>('loud');
+  const [previewText, setPreviewText] = useState(
+    ADMIN_PREVIEW_PRESETS[0].chars.map((c) => c.c).join('')
+  );
+  const [activeSegmentIdx, setActiveSegmentIdx] = useState<number>(-1);
   const [lightBg, setLightBg] = useState(false);
   const [profileMode, setProfileMode] = useState<'web' | 'extension'>('web');
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lineWarpCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const rightPanelRef = useRef<HTMLElement | null>(null);
   const spikeAtRef = useRef<number | null>(performance.now());
@@ -158,79 +340,66 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
     });
   };
 
-  const triggerPreviewBurst = (textOverride?: string) => {
-    const clean = (textOverride ?? previewText).trim().slice(0, 14) || '動態字幕預覽！';
-    const chars = Array.from(clean);
-    const now = performance.now();
-    const scaleFactor = config.animation.scalePct / 135;
-    const maxHighlight = Math.max(0, config.coordination.highlight);
-    const weightRule = findRuleById(config.rules, 'weight');
-    const sxRule = findRuleById(config.rules, 'sx');
-    const emphWeight = weightRule.on ? Math.max(500, Math.min(900, weightRule.outMax || 900)) : 900;
-    const stretchSx = sxRule.on ? Math.min(2.2, Math.max(1.0, (sxRule.outMax || 220) / 140)) : 1.0;
-    const chosenFx =
-      config.animation.primaryEffect !== 'auto'
-        ? config.animation.effects[config.animation.primaryEffect]
-          ? config.animation.primaryEffect
-          : 'none'
-        : config.animation.effects.spiky
-          ? 'spiky'
-          : 'none';
-
-    const nextStates: SubtitleCharState[] = chars.map((ch, idx) => ({
-      ch,
-      idx,
-      bornAt: now,
-      sizeMul: 1.0,
-      sx: 1.0,
-      weight: config.typography.fontWeight,
-      yOff: 0,
-      rot: 0,
-      alpha: 0.96,
-      blur: 0,
-      fx: 'none',
-      fxAmt: 0,
-    }));
-
-    if (config.animation.enabled && maxHighlight > 0) {
-      spikeAtRef.current = now;
-      let tagged = 0;
-      for (let i = nextStates.length - 1; i >= 0 && tagged < maxHighlight; i--) {
-        const st = nextStates[i];
-        if (!st.ch.trim() || /[，。！？、,.!?]/.test(st.ch)) continue;
-        st.sizeMul = (tagged === 0 ? 1.48 : 1.32) * scaleFactor;
-        st.sx = tagged === 0 ? stretchSx : 1.04;
-        st.weight = emphWeight;
-        st.yOff = -8;
-        st.rot = tagged === 0 ? 4 : -5;
-        st.fx = chosenFx;
-        st.fxAmt = chosenFx === 'ripple' ? 2.4 : chosenFx === 'bulge' ? 0.45 : 0.65;
-        st.alpha = 1;
-        tagged += 1;
-      }
+  // 依選擇的範例句（或自訂文字）執行離線完整 25 項對應規則 + 14 項協調規則分析
+  const activeRawChars = useMemo<ShysRawChar[]>(() => {
+    const preset = ADMIN_PREVIEW_PRESETS.find((p) => p.id === previewPresetId);
+    if (preset) {
+      const presetText = preset.chars.map((c) => c.c).join('');
+      if (previewText === presetText) return preset.chars;
     }
-    previewStatesRef.current = nextStates;
+    const baseTemplate = (preset || ADMIN_PREVIEW_PRESETS[0]).chars;
+    const clean = previewText.trim().slice(0, 24) || '動態字幕預覽';
+    return Array.from(clean).map((c, idx) => ({
+      ...baseTemplate[idx % baseTemplate.length],
+      c,
+    }));
+  }, [previewPresetId, previewText]);
+
+  const analyzedTake = useMemo(
+    () => analyzeTakeExact(activeRawChars, config.rules, config.coordination),
+    [activeRawChars, config.rules, config.coordination]
+  );
+
+  const segmentCount = useMemo(() => {
+    if (!analyzedTake.tl.length) return 1;
+    return analyzedTake.tl[analyzedTake.tl.length - 1].sg + 1;
+  }, [analyzedTake]);
+
+  const visibleAnalyzedChars = useMemo(() => {
+    if (!config.coordination.seg || activeSegmentIdx < 0 || activeSegmentIdx >= segmentCount) {
+      return analyzedTake.tl;
+    }
+    return analyzedTake.tl.filter((node) => node.sg === activeSegmentIdx);
+  }, [analyzedTake, config.coordination.seg, activeSegmentIdx, segmentCount]);
+
+  const offlineSummary = useMemo(() => {
+    return visibleAnalyzedChars.map((node) => ({
+      ch: node.c,
+      emph: node.emph,
+      sg: node.sg,
+      evx: node.evx,
+      fx: Array.from(node.fx),
+      visual: computeVisualExact(node, config.rules, config.coordination),
+    }));
+  }, [visibleAnalyzedChars, config.rules, config.coordination]);
+
+  const triggerPreviewBurst = () => {
+    const now = performance.now();
+    spikeAtRef.current = now;
+    previewStatesRef.current = buildOfflinePreviewStates(visibleAnalyzedChars, config, now);
   };
 
   useEffect(() => {
-    triggerPreviewBurst(previewText);
+    triggerPreviewBurst();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    previewText,
-    config.typography.fontWeight,
-    config.animation.enabled,
-    config.animation.primaryEffect,
-    config.animation.scalePct,
-    config.animation.effects.spiky,
-    config.animation.effects.ripple,
-    config.animation.effects.bulge,
-    config.coordination.highlight,
-    config.rules,
-  ]);
+  }, [visibleAnalyzedChars, config]);
 
   useEffect(() => {
     if (!fxCanvasRef.current) {
       fxCanvasRef.current = document.createElement('canvas');
+    }
+    if (!lineWarpCanvasRef.current) {
+      lineWarpCanvasRef.current = document.createElement('canvas');
     }
     let rafId = 0;
     const loop = () => {
@@ -273,24 +442,35 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
           fxCanvas: fxCanvasRef.current,
           profile: profileMode === 'web' ? WEB_QUALITY_PROFILE : EXTENSION_REALTIME_PROFILE,
         });
+
+        // 協調規則 lineWarp：直接呼叫既有 applyWholeLineLiquify（不重寫演算法）
+        const warpStates = previewStatesRef.current.filter((st) => st.fx === 'liquify' && st.fxAmt > 0);
+        if (
+          config.animation.enabled &&
+          config.coordination.lineWarp &&
+          warpStates.length > 0 &&
+          lineWarpCanvasRef.current
+        ) {
+          const brushes = warpStates.map((st) => ({
+            cx: (cssW / (previewStatesRef.current.length + 1)) * (st.idx + 1),
+            cy: cssH * 0.62 + st.yOff,
+            r: Math.max(22, 34 * config.coordination.tex),
+            dx: Math.sin(now / 360 + st.idx) * Math.min(14, st.fxAmt * 0.7),
+            dy: Math.cos(now / 420 + st.idx) * Math.min(10, st.fxAmt * 0.5),
+          }));
+          applyWholeLineLiquify(cv, lineWarpCanvasRef.current, brushes, 0, 0, cssW, dpr, 8);
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, tw, th);
+          ctx.drawImage(lineWarpCanvasRef.current, 0, 0);
+          ctx.restore();
+        }
       }
       rafId = requestAnimationFrame(loop);
     };
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
   }, [config, profileMode]);
-
-  // 離線完整 25 項對應規則 + 14 項協調規則即時分析結果（使用共用核心 analyzeTakeExact）
-  const offlineSummary = useMemo(() => {
-    const sample = SHYS_SPEC_PRESETS[0];
-    const analyzed = analyzeTakeExact(sample.chars, config.rules, config.coordination);
-    return analyzed.tl.map((node) => ({
-      ch: node.c,
-      emph: node.emph,
-      fx: Array.from(node.fx),
-      visual: computeVisualExact(node, config.rules, config.coordination),
-    }));
-  }, [config.rules, config.coordination]);
 
   const handleSavePreset = () => {
     const res = upsertPreset(presets, presetName, config);
@@ -523,14 +703,35 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
             />
           </div>
 
-          <div className="flex gap-2">
+          <div className="flex gap-2 flex-wrap">
+            <select
+              aria-label="選擇語音測試範例"
+              data-testid="admin-preset-select"
+              value={previewPresetId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setPreviewPresetId(nextId);
+                setActiveSegmentIdx(-1);
+                const found = ADMIN_PREVIEW_PRESETS.find((p) => p.id === nextId);
+                if (found) {
+                  setPreviewText(found.chars.map((c) => c.c).join(''));
+                }
+              }}
+              className="rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-2 text-xs text-white"
+            >
+              {ADMIN_PREVIEW_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
             <input
               type="text"
               value={previewText}
               maxLength={24}
               onChange={(e) => setPreviewText(e.target.value)}
               placeholder="輸入測試字幕…"
-              className="flex-1 rounded-lg border border-white/15 bg-zinc-900 px-3 py-2 text-xs text-white"
+              className="flex-1 min-w-40 rounded-lg border border-white/15 bg-zinc-900 px-3 py-2 text-xs text-white"
             />
             <button
               type="button"
@@ -541,11 +742,54 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
             </button>
           </div>
 
+          {/* 停頓換句分段選擇 & 時間軸適用條件誠實標示 */}
+          <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-zinc-400">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span>停頓換句（segTh={config.coordination.segTh}s）：</span>
+              {config.coordination.seg && segmentCount > 1 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSegmentIdx(-1)}
+                    className={`rounded px-2 py-0.5 border cursor-pointer ${
+                      activeSegmentIdx === -1
+                        ? 'bg-white text-zinc-950 border-white'
+                        : 'border-white/15 text-zinc-300 hover:bg-white/10'
+                    }`}
+                  >
+                    全部 ({segmentCount}段)
+                  </button>
+                  {Array.from({ length: segmentCount }).map((_, segIdx) => (
+                    <button
+                      key={segIdx}
+                      type="button"
+                      onClick={() => setActiveSegmentIdx(segIdx)}
+                      className={`rounded px-2 py-0.5 border cursor-pointer ${
+                        activeSegmentIdx === segIdx
+                          ? 'bg-white text-zinc-950 border-white'
+                          : 'border-white/15 text-zinc-300 hover:bg-white/10'
+                      }`}
+                    >
+                      第 {segIdx + 1} 段
+                    </button>
+                  ))}
+                </>
+              ) : (
+                <span>
+                  {config.coordination.seg ? '目前範例為 1 段（無 ≥ 閾值停頓）' : '已停用分段'}
+                </span>
+              )}
+            </div>
+            <span className="font-mono text-[10px] text-zinc-500">
+              時間微調 off={config.coordination.off}s（需時間軸播放生效，靜態預覽僅標示）
+            </span>
+          </div>
+
           {/* 離線規則逐字輸出即時核對表（驗證 25 項規則 + 14 項協調規則真實連動） */}
           <div className="rounded-xl border border-white/10 bg-zinc-950/70 p-3.5 space-y-2">
             <div className="flex items-center justify-between text-xs">
               <span className="font-bold text-zinc-200">
-                離線規則引擎即時核對（例句：激動版）
+                離線規則引擎即時核對（與上方畫布共用計算結果）
               </span>
               <span className="text-[11px] text-zinc-400 font-mono">
                 highlight={config.coordination.highlight} · budget={config.coordination.budget} ·
@@ -567,7 +811,7 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
                     {Math.round(item.visual.size)}px
                   </div>
                   <div className="text-[9px] text-sky-300">
-                    {item.fx.length > 0 ? item.fx.join('+') : '一般'}
+                    {item.evx ? `ev:${item.evx}` : item.fx.length > 0 ? item.fx.join('+') : '一般'}
                   </div>
                 </div>
               ))}
