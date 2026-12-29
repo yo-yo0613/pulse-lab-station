@@ -1617,54 +1617,109 @@ var ShysSubtitleRenderer = (function(exports) {
 			const effectiveSx = animEnabled ? st.sx : 1;
 			const effectiveFx = animEnabled ? st.fx === "spiky" && !crackRule.on ? "none" : st.fx : "none";
 			const sz = shysClamp(Math.round(baseSize * effectiveSizeMul), minFontPx, isDemo ? maxFontPx : Math.min(maxFontPx, Math.round(58 * fontScale)));
+			const ml = animEnabled ? Math.max(0, st.ml || 0) : 0;
 			return {
 				st,
 				sz,
 				w: st.ch === " " ? sz * .35 : computeNoOverlapAdvancePx(sz, effectiveSx, effectiveFx, letterGap, coh.noOv),
+				ml,
 				effectiveSx,
 				effectiveFx
 			};
 		});
-		const totalW = items.reduce((acc, it) => acc + it.w, 0);
+		const totalW = items.reduce((acc, it) => acc + it.ml + it.w, 0);
 		const fitScale = totalW > maxLineW ? maxLineW / totalW : 1;
 		let curX = (W - totalW * fitScale) / 2;
 		const baseY = H * shysClamp(.68 - (cfg.typography.lineHeight - 1.25) * .08, .48, .78);
 		const maxDrawSz = items.reduce((m, it) => Math.max(m, Math.max(16, it.sz * fitScale)), 16);
 		const T = now / 1e3 * speedMul;
-		for (let i = 0; i < items.length; i++) {
-			const { st, sz, w, effectiveSx, effectiveFx } = items[i];
-			const drawW = w * fitScale;
-			const drawSz = Math.max(16, sz * fitScale);
-			const cx = curX + drawW / 2;
-			curX += drawW;
+		const positions = items.map((it) => {
+			const drawMl = it.ml * fitScale;
+			const drawW = it.w * fitScale;
+			const drawSz = Math.max(16, it.sz * fitScale);
+			const cx = curX + drawMl + drawW / 2;
+			curX += drawMl + drawW;
+			const yOff = animEnabled ? it.st.yOff * fitScale : 0;
+			const baseAlignOff = computeBaselineOffsetPx(maxDrawSz, drawSz, coh.base, coh.bm);
+			return {
+				...it,
+				drawW,
+				drawSz,
+				cx,
+				yOff,
+				baseAlignOff
+			};
+		});
+		if (coh.curve && positions.length >= 2 && typeof ctx.beginPath === "function") {
+			const pts = positions.filter((p) => p.st.ch && p.st.ch.trim());
+			if (pts.length >= 2 && pts.some((p) => Math.abs(p.yOff) > 1)) {
+				ctx.save();
+				ctx.beginPath();
+				ctx.moveTo(pts[0].cx, baseY + pts[0].yOff + pts[0].baseAlignOff);
+				for (let i = 1; i < pts.length; i++) {
+					const prev = pts[i - 1];
+					const curr = pts[i];
+					const midX = (prev.cx + curr.cx) / 2;
+					const midY = (baseY + prev.yOff + prev.baseAlignOff + baseY + curr.yOff + curr.baseAlignOff) / 2;
+					ctx.quadraticCurveTo(prev.cx, baseY + prev.yOff + prev.baseAlignOff, midX, midY);
+				}
+				const last = pts[pts.length - 1];
+				ctx.lineTo(last.cx, baseY + last.yOff + last.baseAlignOff);
+				ctx.strokeStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${(.28 * globalOpacity).toFixed(2)})`;
+				ctx.lineWidth = 2;
+				if (typeof ctx.setLineDash === "function") ctx.setLineDash([4, 4]);
+				ctx.stroke();
+				ctx.restore();
+			}
+		}
+		for (let i = 0; i < positions.length; i++) {
+			const { st, drawSz, cx, yOff, baseAlignOff, effectiveSx, effectiveFx } = positions[i];
 			if (!st.ch || !st.ch.trim()) continue;
 			const age = (now - (st.bornAt || now)) / 1e3;
 			const popDur = .14 / Math.max(.3, speedMul);
 			const pop = animEnabled ? shysEase(age / popDur) : 1;
 			const enterY = animEnabled ? (1 - pop) * 14 : 0;
-			const yOff = animEnabled ? st.yOff * fitScale : 0;
-			const baseAlignOff = computeBaselineOffsetPx(maxDrawSz, drawSz, coh.base, coh.bm);
-			const cy = baseY + yOff + enterY + baseAlignOff;
+			const shakeAmp = animEnabled ? (st.shakePx || 0) * fitScale : 0;
+			const vibAmp = animEnabled ? (st.vibPx || 0) * fitScale : 0;
+			const jitterX = (shakeAmp ? Math.sin(T * 42 + st.idx * 2.1) * shakeAmp : 0) + (vibAmp ? Math.sin(T * 58 + st.idx * 3.7) * vibAmp * .45 : 0);
+			const jitterY = (shakeAmp ? Math.cos(T * 37 + st.idx * 1.9) * shakeAmp * .7 : 0) + (vibAmp ? Math.cos(T * 64 + st.idx * 2.9) * vibAmp * .45 : 0);
+			const txOff = animEnabled ? (st.txOff || 0) * fitScale : 0;
+			const cy = baseY + yOff + enterY + baseAlignOff + jitterY;
 			ctx.save();
-			ctx.translate(cx, cy);
+			ctx.translate(cx + txOff + jitterX, cy);
 			if (animEnabled && !coh.upright && st.rot !== 0) ctx.rotate(st.rot * Math.PI / 180);
 			const burstBoost = animEnabled && effectiveFx === "spiky" && spikeEnv && spikeEnv.active ? 1 + .12 * intensityMul * spikeEnv.amplitude : 1;
-			ctx.scale(effectiveSx * burstBoost, burstBoost);
+			const effectiveSy = animEnabled && typeof st.sy === "number" ? st.sy : 1;
+			ctx.scale(effectiveSx * burstBoost, effectiveSy * burstBoost);
 			ctx.globalAlpha = shysClamp(st.alpha * (.35 + .65 * pop) * globalOpacity, .15, 1);
+			const activeFontFamily = st.fontOverride || fontFamily;
 			const drawWeight = st.fx !== "none" || st.weight >= 800 ? st.weight : cfg.typography.fontWeight;
+			if (animEnabled && st.echoPx && st.echoPx > .5) {
+				ctx.save();
+				ctx.globalAlpha = shysClamp(ctx.globalAlpha * .35, .08, .45);
+				ctx.font = `${drawWeight} ${drawSz.toFixed(1)}px ${activeFontFamily}`;
+				ctx.textAlign = "center";
+				ctx.textBaseline = "middle";
+				ctx.fillStyle = cfg.typography.color;
+				ctx.fillText(st.ch, st.echoPx * fitScale, drawSz * .04);
+				ctx.restore();
+			}
 			if (effectiveFx === "spiky") {
 				const amt = shysClamp(st.fxAmt * intensityMul * crackScale * (spikeEnv && spikeEnv.active ? .85 + .45 * spikeEnv.amplitude : .72), .2, 1.45);
-				const dim = drawSpikyGlyph(scratchCanvas, st.ch, drawSz, drawWeight, amt, T, st.idx + 3, fontFamily, rgb, activeProfile);
+				const dim = drawSpikyGlyph(scratchCanvas, st.ch, drawSz, drawWeight, amt, T, st.idx + 3, activeFontFamily, rgb, activeProfile);
+				ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
+			} else if (effectiveFx === "liquify") {
+				const dim = drawLiquifyGlyph(scratchCanvas, st.ch, drawSz, drawWeight, shysClamp(st.fxAmt * intensityMul, .5, 24), T, st.idx + 7, shysClamp(coh.tex, .5, 2.5), activeFontFamily, rgb, activeProfile);
 				ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
 			} else if (effectiveFx === "ripple") {
-				const dim = drawRippleGlyph(scratchCanvas, st.ch, drawSz, drawWeight, shysClamp(st.fxAmt * intensityMul, .8, 6), T, fontFamily, rgb, activeProfile);
+				const dim = drawRippleGlyph(scratchCanvas, st.ch, drawSz, drawWeight, shysClamp(st.fxAmt * intensityMul, .8, 6), T, activeFontFamily, rgb, activeProfile);
 				ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
 			} else if (effectiveFx === "bulge") {
-				const dim = drawBulgeGlyph(scratchCanvas, st.ch, drawSz, drawWeight, shysClamp(st.fxAmt * intensityMul, .15, .85), fontFamily, rgb, activeProfile);
+				const dim = drawBulgeGlyph(scratchCanvas, st.ch, drawSz, drawWeight, shysClamp(st.fxAmt * intensityMul, .15, .85), activeFontFamily, rgb, activeProfile);
 				ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
 			} else {
 				if (st.blur > .2) ctx.filter = `blur(${st.blur.toFixed(1)}px)`;
-				ctx.font = `${drawWeight} ${drawSz.toFixed(1)}px ${fontFamily}`;
+				ctx.font = `${drawWeight} ${drawSz.toFixed(1)}px ${activeFontFamily}`;
 				ctx.textAlign = "center";
 				ctx.textBaseline = "middle";
 				if (cfg.stroke.enabled && cfg.stroke.widthScalePct > 0) {

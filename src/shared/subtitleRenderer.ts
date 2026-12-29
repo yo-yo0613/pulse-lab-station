@@ -21,12 +21,19 @@ export interface SubtitleCharState {
   bornAt?: number;
   sizeMul: number;
   sx: number;
+  sy?: number;
   weight: number;
   yOff: number;
+  txOff?: number;
+  ml?: number;
   rot: number;
   alpha: number;
   blur: number;
-  fx: 'none' | 'spiky' | 'ripple' | 'bulge' | string;
+  shakePx?: number;
+  vibPx?: number;
+  echoPx?: number;
+  fontOverride?: string;
+  fx: 'none' | 'spiky' | 'ripple' | 'bulge' | 'liquify' | string;
   fxAmt: number;
 }
 
@@ -140,14 +147,15 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
       minFontPx,
       isDemo ? maxFontPx : Math.min(maxFontPx, Math.round(58 * fontScale))
     );
+    const ml = animEnabled ? Math.max(0, st.ml || 0) : 0;
     const w =
       st.ch === ' '
         ? sz * 0.35
         : computeNoOverlapAdvancePx(sz, effectiveSx, effectiveFx, letterGap, coh.noOv);
-    return { st, sz, w, effectiveSx, effectiveFx };
+    return { st, sz, w, ml, effectiveSx, effectiveFx };
   });
 
-  const totalW = items.reduce((acc, it) => acc + it.w, 0);
+  const totalW = items.reduce((acc, it) => acc + it.ml + it.w, 0);
   const fitScale = totalW > maxLineW ? maxLineW / totalW : 1;
   const renderedW = totalW * fitScale;
   let curX = (W - renderedW) / 2;
@@ -155,12 +163,44 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
   const maxDrawSz = items.reduce((m, it) => Math.max(m, Math.max(16, it.sz * fitScale)), 16);
   const T = (now / 1000) * speedMul;
 
-  for (let i = 0; i < items.length; i++) {
-    const { st, sz, w, effectiveSx, effectiveFx } = items[i];
-    const drawW = w * fitScale;
-    const drawSz = Math.max(16, sz * fitScale);
-    const cx = curX + drawW / 2;
-    curX += drawW;
+  const positions = items.map((it) => {
+    const drawMl = it.ml * fitScale;
+    const drawW = it.w * fitScale;
+    const drawSz = Math.max(16, it.sz * fitScale);
+    const cx = curX + drawMl + drawW / 2;
+    curX += drawMl + drawW;
+    const yOff = animEnabled ? it.st.yOff * fitScale : 0;
+    const baseAlignOff = computeBaselineOffsetPx(maxDrawSz, drawSz, coh.base, coh.bm);
+    return { ...it, drawW, drawSz, cx, yOff, baseAlignOff };
+  });
+
+  // 協調規則 curve：僅在有實際音高起伏且環境支援 Path API 時繪製整句平滑語調曲線（避免影響無 f0 的外掛平直線）
+  if (coh.curve && positions.length >= 2 && typeof ctx.beginPath === 'function') {
+    const pts = positions.filter((p) => p.st.ch && p.st.ch.trim());
+    if (pts.length >= 2 && pts.some((p) => Math.abs(p.yOff) > 1)) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pts[0].cx, baseY + pts[0].yOff + pts[0].baseAlignOff);
+      for (let i = 1; i < pts.length; i++) {
+        const prev = pts[i - 1];
+        const curr = pts[i];
+        const midX = (prev.cx + curr.cx) / 2;
+        const midY =
+          (baseY + prev.yOff + prev.baseAlignOff + baseY + curr.yOff + curr.baseAlignOff) / 2;
+        ctx.quadraticCurveTo(prev.cx, baseY + prev.yOff + prev.baseAlignOff, midX, midY);
+      }
+      const last = pts[pts.length - 1];
+      ctx.lineTo(last.cx, baseY + last.yOff + last.baseAlignOff);
+      ctx.strokeStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${(0.28 * globalOpacity).toFixed(2)})`;
+      ctx.lineWidth = 2;
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([4, 4]);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  for (let i = 0; i < positions.length; i++) {
+    const { st, drawSz, cx, yOff, baseAlignOff, effectiveSx, effectiveFx } = positions[i];
 
     if (!st.ch || !st.ch.trim()) continue;
 
@@ -168,12 +208,19 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
     const popDur = 0.14 / Math.max(0.3, speedMul);
     const pop = animEnabled ? shysEase(age / popDur) : 1;
     const enterY = animEnabled ? (1 - pop) * 14 : 0;
-    const yOff = animEnabled ? st.yOff * fitScale : 0;
-    const baseAlignOff = computeBaselineOffsetPx(maxDrawSz, drawSz, coh.base, coh.bm);
-    const cy = baseY + yOff + enterY + baseAlignOff;
+    const shakeAmp = animEnabled ? (st.shakePx || 0) * fitScale : 0;
+    const vibAmp = animEnabled ? (st.vibPx || 0) * fitScale : 0;
+    const jitterX =
+      (shakeAmp ? Math.sin(T * 42 + st.idx * 2.1) * shakeAmp : 0) +
+      (vibAmp ? Math.sin(T * 58 + st.idx * 3.7) * vibAmp * 0.45 : 0);
+    const jitterY =
+      (shakeAmp ? Math.cos(T * 37 + st.idx * 1.9) * shakeAmp * 0.7 : 0) +
+      (vibAmp ? Math.cos(T * 64 + st.idx * 2.9) * vibAmp * 0.45 : 0);
+    const txOff = animEnabled ? (st.txOff || 0) * fitScale : 0;
+    const cy = baseY + yOff + enterY + baseAlignOff + jitterY;
 
     ctx.save();
-    ctx.translate(cx, cy);
+    ctx.translate(cx + txOff + jitterX, cy);
     if (animEnabled && !coh.upright && st.rot !== 0) {
       ctx.rotate((st.rot * Math.PI) / 180);
     }
@@ -182,10 +229,23 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
       animEnabled && effectiveFx === 'spiky' && spikeEnv && spikeEnv.active
         ? 1 + 0.12 * intensityMul * spikeEnv.amplitude
         : 1;
-    ctx.scale(effectiveSx * burstBoost, burstBoost);
+    const effectiveSy = animEnabled && typeof st.sy === 'number' ? st.sy : 1;
+    ctx.scale(effectiveSx * burstBoost, effectiveSy * burstBoost);
     ctx.globalAlpha = shysClamp(st.alpha * (0.35 + 0.65 * pop) * globalOpacity, 0.15, 1);
 
+    const activeFontFamily = st.fontOverride || fontFamily;
     const drawWeight = st.fx !== 'none' || st.weight >= 800 ? st.weight : cfg.typography.fontWeight;
+
+    if (animEnabled && st.echoPx && st.echoPx > 0.5) {
+      ctx.save();
+      ctx.globalAlpha = shysClamp(ctx.globalAlpha * 0.35, 0.08, 0.45);
+      ctx.font = `${drawWeight} ${drawSz.toFixed(1)}px ${activeFontFamily}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = cfg.typography.color;
+      ctx.fillText(st.ch, st.echoPx * fitScale, drawSz * 0.04);
+      ctx.restore();
+    }
 
     if (effectiveFx === 'spiky') {
       const amt = shysClamp(
@@ -204,7 +264,22 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
         amt,
         T,
         st.idx + 3,
-        fontFamily,
+        activeFontFamily,
+        rgb,
+        activeProfile
+      );
+      ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
+    } else if (effectiveFx === 'liquify') {
+      const dim = drawLiquifyGlyph(
+        scratchCanvas,
+        st.ch,
+        drawSz,
+        drawWeight,
+        shysClamp(st.fxAmt * intensityMul, 0.5, 24),
+        T,
+        st.idx + 7,
+        shysClamp(coh.tex, 0.5, 2.5),
+        activeFontFamily,
         rgb,
         activeProfile
       );
@@ -217,7 +292,7 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
         drawWeight,
         shysClamp(st.fxAmt * intensityMul, 0.8, 6.0),
         T,
-        fontFamily,
+        activeFontFamily,
         rgb,
         activeProfile
       );
@@ -229,7 +304,7 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
         drawSz,
         drawWeight,
         shysClamp(st.fxAmt * intensityMul, 0.15, 0.85),
-        fontFamily,
+        activeFontFamily,
         rgb,
         activeProfile
       );
@@ -238,7 +313,7 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
       if (st.blur > 0.2) {
         ctx.filter = `blur(${st.blur.toFixed(1)}px)`;
       }
-      ctx.font = `${drawWeight} ${drawSz.toFixed(1)}px ${fontFamily}`;
+      ctx.font = `${drawWeight} ${drawSz.toFixed(1)}px ${activeFontFamily}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       if (cfg.stroke.enabled && cfg.stroke.widthScalePct > 0) {
