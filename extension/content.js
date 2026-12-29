@@ -24,9 +24,12 @@
   const acousticRing = Sync ? Sync.createAcousticRingBuffer(5000) : null;
   let spikeTriggeredAtMs = null;
   let asrActive = false;
+  let asrAcceptingCaptions = true;
   let asrStreamStartEpochMs = null;
   let asrStatusBadgeEl = null;
   let noCcElapsedSec = 0;
+  let isTornDown = false;
+  const hadRuntimeIdOnBoot = Boolean(globalThis.chrome?.runtime?.id);
   function getActiveSpikeTiming() {
     if (ConfigMod && activeConfig) {
       return ConfigMod.computeSpikeTiming(activeConfig.animation.durationMs);
@@ -149,8 +152,54 @@
     canvasEl.style.height = `${cssH}px`;
   }
 
+  function clearCaptionOverlay(onlyIfSource) {
+    if (onlyIfSource && lastCaptionSource !== onlyIfSource) return;
+    currentCaptionText = '';
+    lastCaptionSource = 'none';
+    spikeTriggeredAtMs = null;
+    manualBurstUntil = 0;
+    rebuildCharSpans('');
+    if (canvasCtx && canvasEl) {
+      canvasCtx.save();
+      canvasCtx.setTransform(1, 0, 0, 1, 0, 0);
+      canvasCtx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+      canvasCtx.restore();
+    }
+  }
+
+  function teardownOverlay() {
+    if (isTornDown) return;
+    isTornDown = true;
+    asrActive = false;
+    asrAcceptingCaptions = false;
+    asrStreamStartEpochMs = null;
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (captionObserver) {
+      captionObserver.disconnect();
+      captionObserver = null;
+    }
+    if (resizeObserver) {
+      resizeObserver.disconnect();
+      resizeObserver = null;
+    }
+    clearCaptionOverlay();
+    if (playerEl) {
+      playerEl.classList.remove('mats-yt-hide-native');
+      const existingHost = playerEl.querySelector('#mats-yt-host');
+      if (existingHost) existingHost.remove();
+    }
+  }
+
   function mountOverlay(player) {
-    if (!player || player.querySelector('#mats-yt-host')) return;
+    if (!player) return;
+    const existingHost = player.querySelector('#mats-yt-host');
+    if (existingHost) {
+      if (shadowRoot && existingHost.shadowRoot === shadowRoot) return;
+      existingHost.remove();
+    }
 
     const host = document.createElement('div');
     host.id = 'mats-yt-host';
@@ -407,6 +456,7 @@
       playerEl.classList.add('mats-yt-hide-native');
     } else {
       playerEl.classList.remove('mats-yt-hide-native');
+      clearCaptionOverlay();
     }
     if (togglePillEl) {
       togglePillEl.textContent = matsEnabled ? 'MATS ON' : 'MATS OFF';
@@ -489,6 +539,12 @@
     const freqBuf = new Uint8Array(512);
 
     const tick = () => {
+      if (isTornDown) return;
+      if (hadRuntimeIdOnBoot && !globalThis.chrome?.runtime?.id) {
+        teardownOverlay();
+        return;
+      }
+
       const now = performance.now();
       const dtSec = clamp((now - lastTickMs) / 1000, 0.008, 0.1);
       lastTickMs = now;
@@ -779,6 +835,7 @@
     }
 
     if (msg.type === 'SHYS_ASR_ACOUSTIC' && typeof msg.rms === 'number') {
+      if (!asrAcceptingCaptions) return;
       asrActive = true;
       selfNormalizer.push(msg.rms);
       if (acousticRing) {
@@ -791,7 +848,11 @@
       const code = msg.status.code;
       if (code === 'CAPTURE_ACTIVE') {
         asrActive = true;
+        asrAcceptingCaptions = true;
         asrStreamStartEpochMs = msg.status.streamStartEpochMs || Date.now();
+        if (acousticRing) acousticRing.reset();
+        selfNormalizer.reset();
+        clearCaptionOverlay('asr');
         if (asrStatusBadgeEl) {
           asrStatusBadgeEl.textContent = 'AI 聆聽中';
           asrStatusBadgeEl.style.display = 'inline';
@@ -803,6 +864,7 @@
         }
       } else if (code === 'ASR_CONNECTED') {
         asrActive = true;
+        asrAcceptingCaptions = true;
         if (asrStatusBadgeEl) {
           asrStatusBadgeEl.textContent = `AI 就緒 (${msg.status.engine || 'ASR'})`;
           asrStatusBadgeEl.style.display = 'inline';
@@ -810,7 +872,12 @@
       } else if (code === 'CAPTURE_STOPPED' || !msg.status.ok) {
         if (code === 'CAPTURE_STOPPED' || code === 'CAPTURE_FAILED') {
           asrActive = false;
+          asrAcceptingCaptions = false;
           asrStreamStartEpochMs = null;
+          if (acousticRing) acousticRing.reset();
+          clearCaptionOverlay('asr');
+          // 若停止 ASR 時影片本身有開啟 CC，立刻恢復讀取 CC 字幕
+          readYouTubeCaptions();
         }
         if (asrStatusBadgeEl) {
           asrStatusBadgeEl.textContent = msg.status.message || 'AI 待機';
@@ -821,6 +888,7 @@
     }
 
     if (msg.type === 'SHYS_ASR_CAPTION' && msg.frame && typeof msg.frame.text === 'string') {
+      if (!asrAcceptingCaptions) return;
       asrActive = true;
       // 僅在目前沒有原生 CC 字幕時才由 ASR 驅動字幕，確保 CC Mode 100% 優先
       const hasCc = Boolean(playerEl && playerEl.querySelector('.ytp-caption-segment'));

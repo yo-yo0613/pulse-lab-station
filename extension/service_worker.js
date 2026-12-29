@@ -64,8 +64,18 @@
     async function stopCaptureForTab(tabId) {
       const current = await syncStateFromOffscreen();
       if (current !== null && typeof tabId === 'number' && tabId !== current) return;
+      const targetTabToNotify = typeof tabId === 'number' ? tabId : current;
       activeCapturedTabId = null;
       await closeOffscreenDocumentIfAny();
+      if (typeof targetTabToNotify === 'number' && chromeApi.tabs?.sendMessage) {
+        chromeApi.tabs
+          .sendMessage(targetTabToNotify, {
+            type: 'SHYS_ASR_STATUS',
+            tabId: targetTabToNotify,
+            status: { ok: true, code: 'CAPTURE_STOPPED' },
+          })
+          .catch(() => {});
+      }
     }
 
     function requestMediaStreamId(tabId) {

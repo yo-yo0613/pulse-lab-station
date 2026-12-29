@@ -247,4 +247,125 @@ test.describe('YouTube Extension Local DOM Fixture', () => {
     expect(state.chars).toBeGreaterThan(0);
     expect(pageErrors).toEqual([]);
   });
+
+  test('lifecycle regression: clears ASR captions on CAPTURE_STOPPED, drops late frames, restarts cleanly, and self-cleans on context invalidation', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.addInitScript(() => {
+      const msgListeners: Array<(msg: unknown) => void> = [];
+      const runtimeObj: {
+        id?: string;
+        onMessage: { addListener: (fn: (msg: unknown) => void) => void };
+        sendMessage: () => void;
+      } = {
+        id: 'mock-ext-id-v1',
+        onMessage: { addListener: (fn) => msgListeners.push(fn) },
+        sendMessage: () => {},
+      };
+      (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void }).__shysEmitRuntimeMsg = (
+        msg: unknown
+      ) => {
+        msgListeners.forEach((fn) => fn(msg));
+      };
+      (window as unknown as { __shysInvalidateExtContext: () => void }).__shysInvalidateExtContext =
+        () => {
+          runtimeObj.id = undefined;
+        };
+      (window as unknown as { chrome: unknown }).chrome = {
+        storage: {
+          local: {
+            get: (defaults: Record<string, unknown>, cb: (r: Record<string, unknown>) => void) =>
+              cb({ ...defaults, matsEnabled: true }),
+            set: () => {},
+          },
+          onChanged: { addListener: () => {} },
+        },
+        runtime: runtimeObj,
+      };
+    });
+
+    await page.goto(FIXTURE_URL);
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/matsCaptionCore.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/subtitleConfig.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/subtitleRenderer.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/acousticSync.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/content.js') });
+    await page.waitForTimeout(800);
+
+    // 1. Simulate a no-CC video (remove fixture CC segment), start ASR session, and show ASR caption
+    await page.evaluate(() => {
+      document.querySelectorAll('.ytp-caption-segment').forEach((el) => el.remove());
+      const emit = (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void })
+        .__shysEmitRuntimeMsg;
+      emit({
+        type: 'SHYS_ASR_STATUS',
+        status: { ok: true, code: 'CAPTURE_ACTIVE', streamStartEpochMs: Date.now() },
+      });
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        frame: { mode: 'asr', engine: 'deepgram', text: '第一輪舊字幕', isFinal: true, words: [] },
+      });
+    });
+    await page.waitForTimeout(100);
+    const countActive = await page.evaluate(
+      () => document.getElementById('mats-yt-host')?.shadowRoot?.querySelectorAll('.ch').length ?? 0
+    );
+    expect(countActive).toBeGreaterThan(0);
+
+    // 2. Stop ASR -> must immediately clear caption AND drop late in-flight frame from old session
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void })
+        .__shysEmitRuntimeMsg;
+      emit({ type: 'SHYS_ASR_STATUS', status: { ok: true, code: 'CAPTURE_STOPPED' } });
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        frame: {
+          mode: 'asr',
+          engine: 'deepgram',
+          text: '遲到的殘留字幕',
+          isFinal: true,
+          words: [],
+        },
+      });
+    });
+    await page.waitForTimeout(100);
+    const countAfterStop = await page.evaluate(
+      () => document.getElementById('mats-yt-host')?.shadowRoot?.querySelectorAll('.ch').length ?? 0
+    );
+    expect(countAfterStop).toBe(0);
+
+    // 3. Restart new ASR session -> displays fresh caption cleanly
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void })
+        .__shysEmitRuntimeMsg;
+      emit({
+        type: 'SHYS_ASR_STATUS',
+        status: { ok: true, code: 'CAPTURE_ACTIVE', streamStartEpochMs: Date.now() },
+      });
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        frame: { mode: 'asr', engine: 'deepgram', text: '第二輪新字幕', isFinal: true, words: [] },
+      });
+    });
+    await page.waitForTimeout(100);
+    const textSecondSession = await page.evaluate(() =>
+      Array.from(document.getElementById('mats-yt-host')?.shadowRoot?.querySelectorAll('.ch') ?? [])
+        .map((el) => el.textContent)
+        .join('')
+    );
+    expect(textSecondSession).toBe('第二輪新字幕');
+
+    // 4. Extension reload / context invalidation -> old overlay self-destructs
+    await page.evaluate(() => {
+      (
+        window as unknown as { __shysInvalidateExtContext: () => void }
+      ).__shysInvalidateExtContext();
+    });
+    await page.waitForTimeout(150);
+    await expect(page.locator('#mats-yt-host')).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
 });
