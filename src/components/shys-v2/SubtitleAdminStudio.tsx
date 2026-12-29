@@ -80,7 +80,7 @@ function RangeNumberField(props: {
   const bound = FIELD_BOUNDS[props.boundKey] || { min: 0, max: 100, step: 1 };
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between gap-2 text-xs">
+      <div className="flex items-center justify-between gap-2 text-xs select-none">
         <span className="text-zinc-200">{props.label}</span>
         <div className="flex items-center gap-1">
           <input
@@ -90,7 +90,7 @@ function RangeNumberField(props: {
             step={bound.step}
             value={props.value}
             onChange={(e) => props.onChange(Number(e.target.value))}
-            className="w-18 rounded border border-white/15 bg-zinc-900 px-2 py-1 text-right font-mono text-xs text-white"
+            className="w-18 select-text rounded border border-white/15 bg-zinc-900 px-2 py-1 text-right font-mono text-xs text-white"
           />
           {props.unit ? <span className="min-w-5 text-[11px] text-zinc-400">{props.unit}</span> : null}
         </div>
@@ -102,7 +102,7 @@ function RangeNumberField(props: {
         step={bound.step}
         value={props.value}
         onChange={(e) => props.onChange(Number(e.target.value))}
-        className="w-full accent-white cursor-pointer"
+        className="w-full h-6 accent-white cursor-pointer touch-none"
       />
     </div>
   );
@@ -122,8 +122,15 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const rightPanelRef = useRef<HTMLElement | null>(null);
   const spikeAtRef = useRef<number | null>(performance.now());
   const previewStatesRef = useRef<SubtitleCharState[]>([]);
+
+  useEffect(() => {
+    if (rightPanelRef.current) {
+      rightPanelRef.current.scrollTop = 0;
+    }
+  }, [activeTab]);
 
   const showToast = (msg: string, isError = false) => {
     setToast({ msg, isError });
@@ -157,6 +164,10 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
     const now = performance.now();
     const scaleFactor = config.animation.scalePct / 135;
     const maxHighlight = Math.max(0, config.coordination.highlight);
+    const weightRule = findRuleById(config.rules, 'weight');
+    const sxRule = findRuleById(config.rules, 'sx');
+    const emphWeight = weightRule.on ? Math.max(500, Math.min(900, weightRule.outMax || 900)) : 900;
+    const stretchSx = sxRule.on ? Math.min(2.2, Math.max(1.0, (sxRule.outMax || 220) / 140)) : 1.0;
     const chosenFx =
       config.animation.primaryEffect !== 'auto'
         ? config.animation.effects[config.animation.primaryEffect]
@@ -188,8 +199,8 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
         const st = nextStates[i];
         if (!st.ch.trim() || /[，。！？、,.!?]/.test(st.ch)) continue;
         st.sizeMul = (tagged === 0 ? 1.48 : 1.32) * scaleFactor;
-        st.sx = tagged === 0 ? 1.18 : 1.04;
-        st.weight = 900;
+        st.sx = tagged === 0 ? stretchSx : 1.04;
+        st.weight = emphWeight;
         st.yOff = -8;
         st.rot = tagged === 0 ? 4 : -5;
         st.fx = chosenFx;
@@ -204,7 +215,18 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
   useEffect(() => {
     triggerPreviewBurst(previewText);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewText, config.coordination.highlight, config.animation.enabled, config.animation.primaryEffect]);
+  }, [
+    previewText,
+    config.typography.fontWeight,
+    config.animation.enabled,
+    config.animation.primaryEffect,
+    config.animation.scalePct,
+    config.animation.effects.spiky,
+    config.animation.effects.ripple,
+    config.animation.effects.bulge,
+    config.coordination.highlight,
+    config.rules,
+  ]);
 
   useEffect(() => {
     if (!fxCanvasRef.current) {
@@ -362,9 +384,9 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
   const canvasFilterCss = useMemo(() => buildCanvasFilterCss(config), [config]);
 
   return (
-    <div className="min-h-screen bg-[#0c0c0e] text-zinc-100 flex flex-col">
+    <div className="h-screen overflow-hidden bg-[#0c0c0e] text-zinc-100 flex flex-col">
       {/* Top Bar */}
-      <header className="border-b border-white/10 px-5 py-3 flex items-center justify-between gap-4 bg-zinc-950/90">
+      <header className="shrink-0 border-b border-white/10 px-5 py-3 flex items-center justify-between gap-4 bg-zinc-950/90 select-none">
         <div className="flex items-center gap-3">
           {onBackToHome ? (
             <button
@@ -433,9 +455,9 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
       ) : null}
 
       {/* 3-Column Studio Body */}
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-[210px_1fr_380px] min-h-0">
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-[210px_1fr_380px] min-h-0 overflow-hidden">
         {/* Left Navigation Sidebar */}
-        <aside className="border-b lg:border-b-0 lg:border-r border-white/10 p-3 space-y-1.5 bg-zinc-950/60">
+        <aside className="border-b lg:border-b-0 lg:border-r border-white/10 p-3 space-y-1.5 bg-zinc-950/60 select-none overflow-y-auto">
           {(
             [
               ['typography', 'Aa 文字與描邊'],
@@ -461,7 +483,7 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
         </aside>
 
         {/* Center Live Preview Stage */}
-        <section className="p-5 flex flex-col gap-4 border-b lg:border-b-0 lg:border-r border-white/10">
+        <section className="p-5 flex flex-col gap-4 border-b lg:border-b-0 lg:border-r border-white/10 overflow-y-auto min-h-0">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-zinc-300" />
@@ -491,9 +513,11 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
                 ? 'bg-gradient-to-br from-slate-300 to-slate-400'
                 : 'bg-[radial-gradient(circle_at_50%_40%,#262730_0%,#0d0e12_100%)]'
             }`}
+            style={{ paddingBottom: `${Math.max(0, (config.typography.positionBottomPct - 9) * 1.4)}px` }}
           >
             <canvas
               ref={canvasRef}
+              data-testid="admin-preview-canvas"
               className="w-full h-full block"
               style={{ filter: canvasFilterCss }}
             />
@@ -552,7 +576,11 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
         </section>
 
         {/* Right Controls Panel */}
-        <section className="p-5 overflow-y-auto max-h-[calc(100vh-58px)] space-y-5 bg-zinc-950/40">
+        <section
+          ref={rightPanelRef}
+          data-testid="admin-right-panel"
+          className="p-5 h-full min-h-0 overflow-y-auto overscroll-contain space-y-5 bg-zinc-950/40 select-none"
+        >
           {activeTab === 'typography' ? (
             <div className="space-y-4">
               <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
@@ -929,7 +957,7 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
                                   }
                                 });
                               }}
-                              className="w-18 rounded border border-white/15 bg-zinc-950 px-1.5 py-0.5 text-right font-mono text-white"
+                              className="w-18 select-text rounded border border-white/15 bg-zinc-950 px-1.5 py-0.5 text-right font-mono text-white"
                             />
                             {meta.unit ? <span>{meta.unit}</span> : null}
                           </div>
@@ -952,7 +980,7 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
                               }
                             });
                           }}
-                          className="w-full accent-white cursor-pointer"
+                          className="w-full h-6 accent-white cursor-pointer touch-none"
                         />
                       </div>
                     )}

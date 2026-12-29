@@ -1,0 +1,73 @@
+import { expect, test } from '@playwright/test';
+
+test.describe('Web Admin Studio Interactive QA (?mode=admin)', () => {
+  test('supports independent right-panel scroll, real mouse slider drag without text selection, scrollTop reset on tab switch, and live preview updates', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/?mode=admin');
+
+    const rightPanel = page.getByTestId('admin-right-panel');
+    await expect(rightPanel).toBeVisible();
+
+    // 1. Switch to Coordination Rules and physically drag the smooth slider with mouse
+    await page.getByRole('button', { name: /協調規則 \(14\)/ }).click();
+    const smoothCard = page.getByTestId('coh-rule-smooth');
+    const smoothRange = smoothCard.locator('input[type="range"]');
+    const smoothNum = smoothCard.locator('input[type="number"]');
+    await expect(smoothNum).toHaveValue('0.55');
+
+    const box = await smoothRange.boundingBox();
+    expect(box).not.toBeNull();
+    if (box) {
+      await page.mouse.move(box.x + box.width * 0.55, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.85, box.y + box.height / 2, { steps: 6 });
+      await page.mouse.up();
+    }
+
+    const updatedSmooth = Number(await smoothNum.inputValue());
+    expect(updatedSmooth).toBeGreaterThan(0.65);
+
+    // Ensure dragging did NOT trigger blue text selection
+    const selectedText = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+    expect(selectedText).toBe('');
+
+    // 2. Scroll the right panel independently using mouse wheel
+    const panelBox = await rightPanel.boundingBox();
+    expect(panelBox).not.toBeNull();
+    if (panelBox) {
+      await page.mouse.move(panelBox.x + panelBox.width / 2, panelBox.y + 200);
+      await page.mouse.wheel(0, 500);
+      await page.waitForTimeout(150);
+    }
+    const scrollInfo = await rightPanel.evaluate((el) => ({
+      panelScrollTop: el.scrollTop,
+      windowScrollY: window.scrollY,
+    }));
+    expect(scrollInfo.panelScrollTop).toBeGreaterThan(0);
+    expect(scrollInfo.windowScrollY).toBe(0);
+
+    // 3. Switch tab -> right panel scrollTop MUST reset to 0
+    await page.getByRole('button', { name: /對應規則 \(25\)/ }).click();
+    await page.waitForTimeout(100);
+    const afterSwitchScrollTop = await rightPanel.evaluate((el) => el.scrollTop);
+    expect(afterSwitchScrollTop).toBe(0);
+
+    // 4. Switch to Typography, update stroke width, and confirm preview canvas filter updates live
+    await page.getByRole('button', { name: /文字與描邊/ }).click();
+    const previewCanvas = page.getByTestId('admin-preview-canvas');
+    const beforeFilter = await previewCanvas.evaluate((el) => (el as HTMLElement).style.filter);
+
+    const strokeToggle = page.getByLabel('啟用黑框／描邊');
+    await strokeToggle.uncheck();
+    await page.waitForTimeout(100);
+    const afterFilter = await previewCanvas.evaluate((el) => (el as HTMLElement).style.filter);
+    expect(afterFilter).not.toBe(beforeFilter);
+
+    expect(pageErrors).toEqual([]);
+  });
+});
