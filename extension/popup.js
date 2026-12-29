@@ -6,6 +6,7 @@ const asrCaptureBtn = document.getElementById('asrCaptureBtn');
 const asrStatusText = document.getElementById('asrStatusText');
 
 let isCapturingCurrentTab = false;
+let isCaptureBusy = false;
 
 function renderState(enabled) {
   if (!toggleBtn) return;
@@ -80,14 +81,20 @@ void getActiveTab().then((tab) => {
 });
 
 asrCaptureBtn?.addEventListener('click', async () => {
+  if (isCaptureBusy) return;
   const tab = await getActiveTab();
   if (!tab || typeof tab.id !== 'number') {
     if (asrStatusText) asrStatusText.textContent = '找不到目前分頁';
     return;
   }
 
+  isCaptureBusy = true;
+  if (asrCaptureBtn) asrCaptureBtn.disabled = true;
+
   if (isCapturingCurrentTab) {
     chrome.runtime.sendMessage({ type: 'SHYS_STOP_ASR_CAPTURE', tabId: tab.id }, () => {
+      isCaptureBusy = false;
+      if (asrCaptureBtn) asrCaptureBtn.disabled = false;
       renderAsrBtn(false);
       if (asrStatusText) asrStatusText.textContent = '已停止捕捉，恢復待機';
     });
@@ -104,6 +111,8 @@ asrCaptureBtn?.addEventListener('click', async () => {
   chrome.runtime.sendMessage(
     { type: 'SHYS_START_ASR_CAPTURE', tabId: tab.id, asrConfig },
     (res) => {
+      isCaptureBusy = false;
+      if (asrCaptureBtn) asrCaptureBtn.disabled = false;
       if (chrome.runtime.lastError || !res || !res.ok) {
         renderAsrBtn(false);
         if (asrStatusText) {

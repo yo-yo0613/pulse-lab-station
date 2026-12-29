@@ -6,6 +6,7 @@
   let sourceNode = null;
   let workletNode = null;
   let scriptNode = null;
+  let silentGainNode = null;
   let asrAdapter = null;
   let activeTabId = null;
   let lastAcousticSentAt = 0;
@@ -52,6 +53,14 @@
         // ignore
       }
       scriptNode = null;
+    }
+    if (silentGainNode) {
+      try {
+        silentGainNode.disconnect();
+      } catch {
+        // ignore
+      }
+      silentGainNode = null;
     }
     if (sourceNode) {
       try {
@@ -232,10 +241,10 @@
           handleAudioSamples(ch0, audioCtx ? audioCtx.sampleRate : 48000);
         };
         sourceNode.connect(scriptNode);
-        const silentGain = audioCtx.createGain();
-        silentGain.gain.value = 0;
-        scriptNode.connect(silentGain);
-        silentGain.connect(audioCtx.destination);
+        silentGainNode = audioCtx.createGain();
+        silentGainNode.gain.value = 0;
+        scriptNode.connect(silentGainNode);
+        silentGainNode.connect(audioCtx.destination);
       }
 
       sendRuntimeMsg({
@@ -265,6 +274,13 @@
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg.type !== 'string') return;
+    if (msg.type === 'SHYS_OFFSCREEN_GET_STATE') {
+      sendResponse({
+        activeTabId,
+        isCapturing: Boolean(activeStream),
+      });
+      return;
+    }
     if (msg.type === 'SHYS_OFFSCREEN_START_CAPTURE') {
       void startCapture(msg).then(() => sendResponse({ ok: true }));
       return true;
