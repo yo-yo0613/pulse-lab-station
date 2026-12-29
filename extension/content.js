@@ -13,18 +13,43 @@
 
   const Core = globalThis.MatsCaptionCore;
   const Sync = globalThis.ShysAcousticSync || null;
+  const ConfigMod = globalThis.ShysSubtitleConfig || null;
+  const RendererMod = globalThis.ShysSubtitleRenderer || null;
   if (!Core) {
     console.warn('[SHYS-YT] MatsCaptionCore failed to load; aborting overlay init.');
     return;
   }
+  let activeConfig = ConfigMod ? ConfigMod.cloneDefaultConfig() : null;
   const selfNormalizer = Core.createSelfNormalizer(240);
   const acousticRing = Sync ? Sync.createAcousticRingBuffer(5000) : null;
   let spikeTriggeredAtMs = null;
   let asrActive = false;
+  let asrAcceptingCaptions = true;
   let asrStreamStartEpochMs = null;
   let asrStatusBadgeEl = null;
   let noCcElapsedSec = 0;
-  const SPIKE_TIMING = { attackMs: 65, holdMs: 240, releaseMs: 260 };
+  let isTornDown = false;
+  const hadRuntimeIdOnBoot = Boolean(globalThis.chrome?.runtime?.id);
+  function getActiveSpikeTiming() {
+    if (ConfigMod && activeConfig) {
+      return ConfigMod.computeSpikeTiming(activeConfig.animation.durationMs);
+    }
+    return { attackMs: 65, holdMs: 240, releaseMs: 260 };
+  }
+
+  function applyConfigToStageDom() {
+    if (!activeConfig) return;
+    sensitivity = activeConfig.animation.sensitivity;
+    if (sensInputEl) {
+      sensInputEl.value = String(sensitivity);
+    }
+    if (stageEl) {
+      stageEl.style.bottom = `${activeConfig.typography.positionBottomPct}%`;
+    }
+    if (canvasEl && RendererMod && typeof RendererMod.buildCanvasFilterCss === 'function') {
+      canvasEl.style.filter = RendererMod.buildCanvasFilterCss(activeConfig);
+    }
+  }
 
   // 逐字狀態（與 Demo 純白 Canvas 2D 引擎同級參數）
   let currentCaptionText = '';
@@ -37,6 +62,7 @@
   let stretchCountInLine = 0;
   let tenseCountInLine = 0;
   let sustainedHighSec = 0;
+  let smoothedRatio = 1.0;
   let canvasCssWidth = 960;
   let canvasCssHeight = 220;
 
@@ -55,10 +81,7 @@
   let resizeObserver = null;
   let rafId = null;
 
-  // --- 純白 Canvas 2D 特效核心（移植自 src/core/shysCanvasRenderer.ts，含 LRU 快取與單例暫存畫布）---
-  const MAX_GLYPH_CACHE = 48;
-  const glyphCache = new Map();
-  const angCache = new Map();
+  // --- 單例暫存畫布與基礎數學工具（視覺繪製統一委派給 extension/subtitleRenderer.js）---
   const fxCanvas = document.createElement('canvas');
 
   function clamp(val, min, max) {
@@ -69,196 +92,6 @@
   function shysRnd(n) {
     const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
     return x - Math.floor(x);
-  }
-
-  function shysEase(p) {
-    const t = clamp(p, 0, 1);
-    return 1 - Math.pow(1 - t, 3);
-  }
-
-  function getGlyphMask(ch, size, weight) {
-    const qSize = Math.round(size / 2) * 2;
-    const key = `${ch}|${qSize}|${weight}`;
-    const existing = glyphCache.get(key);
-    if (existing) {
-      glyphCache.delete(key);
-      glyphCache.set(key, existing);
-      return existing;
-    }
-
-    const w = Math.max(8, Math.ceil(qSize * 2));
-    const h = w;
-    const c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    const x = c.getContext('2d', { willReadFrequently: true });
-    const a = new Uint8ClampedArray(w * h);
-    if (x) {
-      x.font = `${weight} ${qSize}px "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif`;
-      x.textAlign = 'center';
-      x.textBaseline = 'middle';
-      x.fillStyle = '#FFFFFF';
-      x.fillText(ch, w / 2, h / 2 + qSize * 0.05);
-      const d = x.getImageData(0, 0, w, h).data;
-      for (let i = 0; i < w * h; i++) a[i] = d[i * 4 + 3];
-    }
-
-    const mask = { w, h, a };
-    glyphCache.set(key, mask);
-    while (glyphCache.size > MAX_GLYPH_CACHE) {
-      const oldest = glyphCache.keys().next().value;
-      if (oldest !== undefined) glyphCache.delete(oldest);
-      else break;
-    }
-    return mask;
-  }
-
-  function getAngleTable(W) {
-    const cached = angCache.get(W);
-    if (cached) return cached;
-    const cx = W / 2;
-    const t = new Int16Array(W * W);
-    for (let y = 0; y < W; y++) {
-      for (let X = 0; X < W; X++) {
-        const dx = X - cx;
-        const dy = y - cx;
-        t[y * W + X] = (((Math.atan2(dy, dx) / (2 * Math.PI)) * 360 + 360) % 360) | 0;
-      }
-    }
-    angCache.set(W, t);
-    if (angCache.size > 12) {
-      const oldest = angCache.keys().next().value;
-      if (oldest !== undefined) angCache.delete(oldest);
-    }
-    return t;
-  }
-
-  function drawSpikyGlyph(cv, ch, size, weight, amt, T, seed) {
-    const g = getGlyphMask(ch, size, weight);
-    const { w: gw, h: gh, a } = g;
-    const W = Math.max(12, Math.ceil(size * 2.9));
-    const cx = W / 2;
-    if (cv.width !== W || cv.height !== W) {
-      cv.width = W;
-      cv.height = W;
-    }
-    const x = cv.getContext('2d');
-    if (!x) return { w: W, h: W };
-
-    const ang = getAngleTable(W);
-    const N = 360;
-    const tab = new Float32Array(N);
-    const fr = Math.floor(T * 20);
-    for (let j = 0; j < 28; j++) {
-      const c0 = Math.round(shysRnd(seed * 31 + j) * N);
-      const h = 0.32 + 0.68 * shysRnd(seed * 17 + j * 5 + fr * 3);
-      const wd = 2 + shysRnd(seed + j * 9) * 3.5;
-      for (let o = -Math.ceil(wd); o <= Math.ceil(wd); o++) {
-        const v = h * Math.pow(Math.max(0, 1 - Math.abs(o) / wd), 1.4);
-        const k = (c0 + o + N * 2) % N;
-        if (v > tab[k]) tab[k] = v;
-      }
-    }
-
-    const out = x.createImageData(W, W);
-    const o = out.data;
-    const hx = gw / 2;
-    const hy = gh / 2;
-    for (let y = 0; y < W; y++) {
-      for (let X = 0; X < W; X++) {
-        const s = 1 + amt * tab[ang[y * W + X]];
-        const ix = Math.round(hx + (X - cx) / s);
-        const iy = Math.round(hy + (y - cx) / s);
-        let al = 0;
-        if (ix >= 0 && iy >= 0 && ix < gw && iy < gh) al = a[iy * gw + ix];
-        const k = (y * W + X) * 4;
-        o[k] = 255;
-        o[k + 1] = 255;
-        o[k + 2] = 255;
-        o[k + 3] = al;
-      }
-    }
-    x.putImageData(out, 0, 0);
-    return { w: W, h: W };
-  }
-
-  function drawRippleGlyph(cv, ch, size, weight, amt, T) {
-    const g = getGlyphMask(ch, size, weight);
-    const { w, h, a } = g;
-    if (cv.width !== w || cv.height !== h) {
-      cv.width = w;
-      cv.height = h;
-    }
-    const x = cv.getContext('2d');
-    if (!x) return { w, h };
-
-    const out = x.createImageData(w, h);
-    const o = out.data;
-    const fr = Math.floor(T * 20);
-    const dxr = new Float32Array(h);
-    for (let y = 0; y < h; y++) {
-      dxr[y] = amt * (Math.sin(y * 0.45 + fr * 1.9) * 0.6 + (shysRnd(y * 3.1 + fr) - 0.5) * 0.9);
-    }
-    for (let y = 0; y < h; y++) {
-      for (let X = 0; X < w; X++) {
-        const sx = Math.round(X + dxr[y]);
-        const sy = Math.round(y + amt * 0.7 * Math.sin(X * 0.5 + fr * 1.5));
-        let al = 0;
-        if (sx >= 0 && sy >= 0 && sx < w && sy < h) al = a[sy * w + sx];
-        const k = (y * w + X) * 4;
-        o[k] = 255;
-        o[k + 1] = 255;
-        o[k + 2] = 255;
-        o[k + 3] = al;
-      }
-    }
-    x.putImageData(out, 0, 0);
-    return { w, h };
-  }
-
-  function drawBulgeGlyph(cv, ch, size, weight, amt) {
-    const g = getGlyphMask(ch, size, weight);
-    const { w, h, a } = g;
-    if (cv.width !== w || cv.height !== h) {
-      cv.width = w;
-      cv.height = h;
-    }
-    const x = cv.getContext('2d');
-    if (!x) return { w, h };
-
-    const out = x.createImageData(w, h);
-    const o = out.data;
-    const cx = w / 2;
-    const cy = h / 2 + size * 0.04;
-    const R0 = size * 0.62;
-    for (let y = 0; y < h; y++) {
-      for (let X = 0; X < w; X++) {
-        const dx = X - cx;
-        const dy = y - cy;
-        const r = Math.sqrt(dx * dx + dy * dy) / R0;
-        const f = r < 1 ? 1 - amt * (1 - r * r) : 1;
-        const sx = cx + dx * f;
-        const sy = cy + dy * f;
-        const x0 = Math.floor(sx);
-        const y0 = Math.floor(sy);
-        const fx = sx - x0;
-        const fy = sy - y0;
-        let al = 0;
-        if (x0 >= 0 && y0 >= 0 && x0 < w - 1 && y0 < h - 1) {
-          const i0 = y0 * w + x0;
-          al =
-            (a[i0] * (1 - fx) + a[i0 + 1] * fx) * (1 - fy) +
-            (a[i0 + w] * (1 - fx) + a[i0 + w + 1] * fx) * fy;
-        }
-        const k = (y * w + X) * 4;
-        o[k] = 255;
-        o[k + 1] = 255;
-        o[k + 2] = 255;
-        o[k + 3] = al;
-      }
-    }
-    x.putImageData(out, 0, 0);
-    return { w, h };
   }
 
   function ensureHeadFontStyle() {
@@ -319,8 +152,54 @@
     canvasEl.style.height = `${cssH}px`;
   }
 
+  function clearCaptionOverlay(onlyIfSource) {
+    if (onlyIfSource && lastCaptionSource !== onlyIfSource) return;
+    currentCaptionText = '';
+    lastCaptionSource = 'none';
+    spikeTriggeredAtMs = null;
+    manualBurstUntil = 0;
+    rebuildCharSpans('');
+    if (canvasCtx && canvasEl) {
+      canvasCtx.save();
+      canvasCtx.setTransform(1, 0, 0, 1, 0, 0);
+      canvasCtx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+      canvasCtx.restore();
+    }
+  }
+
+  function teardownOverlay() {
+    if (isTornDown) return;
+    isTornDown = true;
+    asrActive = false;
+    asrAcceptingCaptions = false;
+    asrStreamStartEpochMs = null;
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (captionObserver) {
+      captionObserver.disconnect();
+      captionObserver = null;
+    }
+    if (resizeObserver) {
+      resizeObserver.disconnect();
+      resizeObserver = null;
+    }
+    clearCaptionOverlay();
+    if (playerEl) {
+      playerEl.classList.remove('mats-yt-hide-native');
+      const existingHost = playerEl.querySelector('#mats-yt-host');
+      if (existingHost) existingHost.remove();
+    }
+  }
+
   function mountOverlay(player) {
-    if (!player || player.querySelector('#mats-yt-host')) return;
+    if (!player) return;
+    const existingHost = player.querySelector('#mats-yt-host');
+    if (existingHost) {
+      if (shadowRoot && existingHost.shadowRoot === shadowRoot) return;
+      existingHost.remove();
+    }
 
     const host = document.createElement('div');
     host.id = 'mats-yt-host';
@@ -497,6 +376,18 @@
       }
     });
 
+    const styleBtnEl = document.createElement('button');
+    styleBtnEl.type = 'button';
+    styleBtnEl.textContent = '⚙ 樣式';
+    styleBtnEl.title = '開啟右側字幕樣式側邊面板（邊看邊調）';
+    styleBtnEl.addEventListener('click', () => {
+      try {
+        globalThis.chrome?.runtime?.sendMessage({ type: 'SHYS_OPEN_SIDEPANEL' });
+      } catch {
+        // 擴充功能剛重載尚未 F5 時忽略
+      }
+    });
+
     asrStatusBadgeEl = document.createElement('span');
     asrStatusBadgeEl.style.fontSize = '10px';
     asrStatusBadgeEl.style.opacity = '0.85';
@@ -511,10 +402,12 @@
     capsule.appendChild(modeBtnEl);
     capsule.appendChild(sensInputEl);
     capsule.appendChild(burstBtnEl);
+    capsule.appendChild(styleBtnEl);
     capsule.appendChild(asrStatusBadgeEl);
     shadowRoot.appendChild(capsule);
 
     player.appendChild(host);
+    applyConfigToStageDom();
     syncEnabledClass();
   }
 
@@ -563,6 +456,7 @@
       playerEl.classList.add('mats-yt-hide-native');
     } else {
       playerEl.classList.remove('mats-yt-hide-native');
+      clearCaptionOverlay();
     }
     if (togglePillEl) {
       togglePillEl.textContent = matsEnabled ? 'MATS ON' : 'MATS OFF';
@@ -617,87 +511,25 @@
     const W = canvasCssWidth;
     const H = canvasCssHeight;
 
-    canvasCtx.save();
-    canvasCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    canvasCtx.clearRect(0, 0, W, H);
-
-    if (!matsEnabled || charStates.length === 0) {
-      canvasCtx.restore();
+    if (RendererMod && typeof RendererMod.renderSubtitleFrame === 'function') {
+      RendererMod.renderSubtitleFrame({
+        ctx: canvasCtx,
+        width: W,
+        height: H,
+        dpr,
+        charStates: matsEnabled ? charStates : [],
+        now,
+        spikeEnv,
+        dramaMode,
+        config: activeConfig,
+        fxCanvas,
+      });
       return;
     }
 
-    const baseSize = clamp(Math.round(W * 0.038), 24, 44);
-    const isDemo = dramaMode === 'demo';
-    const maxLineW = W * 0.88;
-
-    // 預先量測每個字的實際寬度（spiky 預留 0.42x 左右呼吸空間防撞字）
-    const items = charStates.map((st) => {
-      const sz = clamp(Math.round(baseSize * st.sizeMul), 20, isDemo ? 74 : 58);
-      const w = st.ch === ' ' ? sz * 0.35 : sz * st.sx + (st.fx === 'spiky' ? sz * 0.42 : 6);
-      return { st, sz, w };
-    });
-
-    const totalW = items.reduce((acc, it) => acc + it.w, 0);
-    const fitScale = totalW > maxLineW ? maxLineW / totalW : 1;
-    const renderedW = totalW * fitScale;
-    let curX = (W - renderedW) / 2;
-    const baseY = H * 0.68;
-    const T = now / 1000;
-
-    for (let i = 0; i < items.length; i++) {
-      const { st, sz, w } = items[i];
-      const drawW = w * fitScale;
-      const drawSz = Math.max(18, sz * fitScale);
-      const cx = curX + drawW / 2;
-      curX += drawW;
-
-      if (!st.ch.trim()) continue;
-
-      const age = (now - st.bornAt) / 1000;
-      const pop = shysEase(age / 0.14);
-      const enterY = (1 - pop) * 14;
-      const cy = baseY + st.yOff * fitScale + enterY;
-
-      canvasCtx.save();
-      canvasCtx.translate(cx, cy);
-      if (st.rot !== 0) {
-        canvasCtx.rotate((st.rot * Math.PI) / 180);
-      }
-
-      const burstBoost = st.fx === 'spiky' && spikeEnv.active ? 1 + 0.12 * spikeEnv.amplitude : 1;
-      canvasCtx.scale(st.sx * burstBoost, burstBoost);
-      canvasCtx.globalAlpha = clamp(st.alpha * (0.35 + 0.65 * pop), 0.25, 1);
-
-      if (st.fx === 'spiky') {
-        const amt = clamp(st.fxAmt * (spikeEnv.active ? 0.85 + 0.45 * spikeEnv.amplitude : 0.72), 0.3, 0.95);
-        const dim = drawSpikyGlyph(fxCanvas, st.ch, drawSz, st.weight, amt, T, st.idx + 3);
-        canvasCtx.drawImage(fxCanvas, -dim.w / 2, -dim.h / 2);
-      } else if (st.fx === 'ripple') {
-        const dim = drawRippleGlyph(fxCanvas, st.ch, drawSz, st.weight, clamp(st.fxAmt, 1.5, 4.5), T);
-        canvasCtx.drawImage(fxCanvas, -dim.w / 2, -dim.h / 2);
-      } else if (st.fx === 'bulge') {
-        const dim = drawBulgeGlyph(fxCanvas, st.ch, drawSz, st.weight, clamp(st.fxAmt, 0.25, 0.65));
-        canvasCtx.drawImage(fxCanvas, -dim.w / 2, -dim.h / 2);
-      } else {
-        if (st.blur > 0.2) {
-          canvasCtx.filter = `blur(${st.blur.toFixed(1)}px)`;
-        }
-        canvasCtx.font = `${st.weight} ${drawSz.toFixed(1)}px "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif`;
-        canvasCtx.textAlign = 'center';
-        canvasCtx.textBaseline = 'middle';
-        // 純白文字＋清晰黑色圓角粗外框（無黑底塊）
-        canvasCtx.lineJoin = 'round';
-        canvasCtx.miterLimit = 2;
-        canvasCtx.strokeStyle = '#000000';
-        canvasCtx.lineWidth = Math.max(3, drawSz * 0.16);
-        canvasCtx.strokeText(st.ch, 0, drawSz * 0.04);
-        canvasCtx.fillStyle = '#FFFFFF';
-        canvasCtx.fillText(st.ch, 0, drawSz * 0.04);
-      }
-
-      canvasCtx.restore();
-    }
-
+    canvasCtx.save();
+    canvasCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    canvasCtx.clearRect(0, 0, W, H);
     canvasCtx.restore();
   }
 
@@ -707,6 +539,12 @@
     const freqBuf = new Uint8Array(512);
 
     const tick = () => {
+      if (isTornDown) return;
+      if (hadRuntimeIdOnBoot && !globalThis.chrome?.runtime?.id) {
+        teardownOverlay();
+        return;
+      }
+
       const now = performance.now();
       const dtSec = clamp((now - lastTickMs) / 1000, 0.008, 0.1);
       lastTickMs = now;
@@ -721,7 +559,7 @@
       }
       if (stageEl) stageEl.style.opacity = '1';
 
-      const spikeEnv = Core.evaluateSpikeEnvelope(spikeTriggeredAtMs, now, SPIKE_TIMING);
+      const spikeEnv = Core.evaluateSpikeEnvelope(spikeTriggeredAtMs, now, getActiveSpikeTiming());
       if (!spikeEnv.active) {
         spikeTriggeredAtMs = null;
       }
@@ -771,7 +609,12 @@
         }
 
         const avgRms = selfNormalizer.getAverage();
-        const ratio = isManualBurst ? 1.95 : (rms / avgRms) * sensitivity;
+        const rawRatio = isManualBurst ? 1.95 : (rms / avgRms) * sensitivity;
+        const smoothFactor = activeConfig?.coordination ? clamp(activeConfig.coordination.smooth, 0, 0.95) : 0.55;
+        smoothedRatio = isManualBurst
+          ? rawRatio
+          : smoothedRatio * (smoothFactor * 0.5) + rawRatio * (1 - smoothFactor * 0.5);
+        const ratio = smoothedRatio;
         const isDemo = dramaMode === 'demo';
         const gain = isDemo ? 1.0 : 0.65;
 
@@ -793,34 +636,71 @@
           st.locked = true;
           st.bornAt = now;
 
+          const animCfg = activeConfig ? activeConfig.animation : null;
+          const cohCfg = activeConfig ? activeConfig.coordination : null;
+          const rulesList = Array.isArray(activeConfig?.rules) ? activeConfig.rules : [];
+          const findRule = (id) => rulesList.find((r) => r && r.id === id) || null;
+          const crackRule = findRule('crack');
+          const sxRule = findRule('sx');
+          const weightRule = findRule('weight');
+          const maxHighlights = cohCfg && typeof cohCfg.highlight === 'number' ? cohCfg.highlight : 2;
+          const sxMaxScale = sxRule && sxRule.on ? clamp((sxRule.outMax || 220) / 100, 1.0, 2.5) : 1.0;
+          const emphWeight = weightRule && weightRule.on ? clamp(weightRule.outMax || 900, 500, 900) : 900;
+          const animEnabled = animCfg ? animCfg.enabled !== false : true;
+          const threshold = animCfg ? animCfg.triggerThreshold : 1.45;
+          const effectsAllowed = animCfg ? animCfg.effects : { spiky: true, ripple: true, bulge: true };
+          const primaryEffect = animCfg ? animCfg.primaryEffect : 'auto';
+          const scaleFactor = animCfg ? animCfg.scalePct / 135 : 1;
+          const baseWeight = activeConfig ? activeConfig.typography.fontWeight : 600;
+
           const isPunct = /[，。！？、,.!?…\s]/.test(st.ch);
-          const isPeak = !isPunct && (isManualBurst || ratio > 1.45) && peakCountInLine < 2;
+          const isPeak = animEnabled && !isPunct && (isManualBurst || ratio > threshold) && peakCountInLine < maxHighlights;
           const isSustained =
-            !isPunct && !isPeak && stretchCountInLine < 1 && sustainedHighSec > 0.28 && ratio > 1.25;
+            animEnabled &&
+            !isPunct &&
+            !isPeak &&
+            stretchCountInLine < 1 &&
+            sustainedHighSec > 0.28 &&
+            ratio > Math.max(1.15, threshold - 0.2);
           const isTense =
-            !isPunct && !isPeak && !isSustained && tenseCountInLine < 1 && highFreqRatio > 0.5 && ratio > 1.12;
+            animEnabled &&
+            !isPunct &&
+            !isPeak &&
+            !isSustained &&
+            tenseCountInLine < 1 &&
+            highFreqRatio > 0.5 &&
+            ratio > 1.12;
           const isQuiet = ratio < 0.78;
 
           if (isPeak) {
             peakCountInLine += 1;
             spikeTriggeredAtMs = now;
-            st.sizeMul = 1.34 + clamp((ratio - 1.4) * 0.3, 0, 0.22) * gain;
+            let peakFx = crackRule && !crackRule.on ? 'none' : 'spiky';
+            let peakFxAmt = 0.48 + 0.16 * gain;
+            if (primaryEffect !== 'auto') {
+              peakFx = effectsAllowed[primaryEffect] ? primaryEffect : 'none';
+              peakFxAmt = peakFx === 'ripple' ? 2.4 * gain : peakFx === 'bulge' ? 0.45 : peakFxAmt;
+            } else if (!effectsAllowed.spiky) {
+              peakFx = 'none';
+            }
+            st.sizeMul = (1.34 + clamp((ratio - 1.4) * 0.3, 0, 0.22) * gain) * scaleFactor;
             st.sx = 1.04;
-            st.weight = 900;
+            st.weight = emphWeight;
             st.yOff = -9 * gain;
             st.rot = (shysRnd(activeIdx * 13 + 5) > 0.5 ? 1 : -1) * (4 + 2.5 * gain);
-            st.fx = 'spiky';
-            st.fxAmt = 0.48 + 0.16 * gain;
+            st.fx = peakFx;
+            st.fxAmt = peakFx === 'none' ? 0 : peakFxAmt;
             st.alpha = 1;
           } else if (isSustained) {
             stretchCountInLine += 1;
-            st.sizeMul = 1.14 + 0.14 * gain;
-            st.sx = 1.32 + 0.2 * gain;
-            st.weight = 800;
+            const allowBulge = effectsAllowed.bulge && isDemo && ratio > Math.max(1.18, threshold - 0.13);
+            st.sizeMul = (1.14 + 0.14 * gain) * Math.max(1, scaleFactor * 0.95);
+            st.sx = sxRule && !sxRule.on ? 1.0 : Math.min(sxMaxScale, 1.32 + 0.2 * gain);
+            st.weight = Math.min(emphWeight, 800);
             st.yOff = -4 * gain;
             st.rot = -3 * gain;
-            st.fx = isDemo && ratio > 1.32 ? 'bulge' : 'none';
-            st.fxAmt = 0.38;
+            st.fx = allowBulge ? 'bulge' : 'none';
+            st.fxAmt = allowBulge ? 0.38 : 0;
             st.alpha = 1;
           } else if (isTense) {
             tenseCountInLine += 1;
@@ -829,13 +709,13 @@
             st.weight = 700;
             st.yOff = -3 * gain;
             st.rot = (shysRnd(activeIdx * 7) - 0.5) * 7 * gain;
-            st.fx = 'ripple';
-            st.fxAmt = 2.0 * gain;
+            st.fx = effectsAllowed.ripple ? 'ripple' : 'none';
+            st.fxAmt = effectsAllowed.ripple ? 2.0 * gain : 0;
             st.alpha = 0.96;
           } else if (isQuiet) {
             st.sizeMul = 0.88;
             st.sx = 1.0;
-            st.weight = 500;
+            st.weight = Math.max(400, baseWeight - 100);
             st.yOff = 3;
             st.rot = 0;
             st.blur = 0;
@@ -843,7 +723,7 @@
           } else {
             st.sizeMul = 1.0;
             st.sx = 1.0;
-            st.weight = 600;
+            st.weight = baseWeight;
             st.yOff = 0;
             st.rot = 0;
             st.alpha = 0.96;
@@ -903,8 +783,13 @@
     startRenderLoop();
   }
 
-  globalThis.chrome?.storage?.local?.get({ matsEnabled: true }, (res) => {
+  const configKey = ConfigMod ? ConfigMod.STORAGE_KEYS.activeConfig : 'shysSubtitleConfig';
+  globalThis.chrome?.storage?.local?.get({ matsEnabled: true, [configKey]: null }, (res) => {
     matsEnabled = Boolean(res.matsEnabled);
+    if (ConfigMod) {
+      activeConfig = ConfigMod.sanitizeConfig(res[configKey]);
+      applyConfigToStageDom();
+    }
     syncEnabledClass();
   });
 
@@ -913,13 +798,44 @@
       matsEnabled = Boolean(changes.matsEnabled.newValue);
       syncEnabledClass();
     }
+    if (ConfigMod && changes[configKey]) {
+      activeConfig = ConfigMod.sanitizeConfig(changes[configKey].newValue);
+      applyConfigToStageDom();
+    }
   });
 
-  // 接收來自 Offscreen / Service Worker 的 ASR 狀態、聲學指標與字幕幀（不影響既有 CC Mode）
+  // 接收來自 Side Panel / Offscreen / Service Worker 的預覽測試、ASR 狀態、聲學指標與字幕幀（不影響既有 CC Mode）
   globalThis.chrome?.runtime?.onMessage?.addListener((msg) => {
     if (!msg || typeof msg.type !== 'string') return;
 
+    if (msg.type === 'SHYS_PREVIEW_BURST') {
+      const sampleText = typeof msg.text === 'string' && msg.text.trim() ? msg.text.trim() : '我真的不想再說第二遍了！';
+      manualBurstUntil = performance.now() + 1800;
+      spikeTriggeredAtMs = performance.now();
+      currentCaptionText = sampleText.slice(0, 14);
+      rebuildCharSpans(currentCaptionText);
+      const scaleFactor = activeConfig ? activeConfig.animation.scalePct / 135 : 1;
+      let tagged = 0;
+      for (let i = charStates.length - 1; i >= 0 && tagged < 2; i--) {
+        const st = charStates[i];
+        if (!st || !st.ch.trim() || /[，。！？、,.!?]/.test(st.ch)) continue;
+        st.locked = true;
+        st.bornAt = performance.now();
+        st.sizeMul = (tagged === 0 ? 1.52 : 1.36) * scaleFactor;
+        st.sx = tagged === 0 ? 1.35 : 1.08;
+        st.weight = 900;
+        st.yOff = -10;
+        st.rot = tagged === 0 ? 4 : -5;
+        st.fx = 'spiky';
+        st.fxAmt = 0.68;
+        st.alpha = 1;
+        tagged += 1;
+      }
+      return;
+    }
+
     if (msg.type === 'SHYS_ASR_ACOUSTIC' && typeof msg.rms === 'number') {
+      if (!asrAcceptingCaptions) return;
       asrActive = true;
       selfNormalizer.push(msg.rms);
       if (acousticRing) {
@@ -932,7 +848,11 @@
       const code = msg.status.code;
       if (code === 'CAPTURE_ACTIVE') {
         asrActive = true;
+        asrAcceptingCaptions = true;
         asrStreamStartEpochMs = msg.status.streamStartEpochMs || Date.now();
+        if (acousticRing) acousticRing.reset();
+        selfNormalizer.reset();
+        clearCaptionOverlay('asr');
         if (asrStatusBadgeEl) {
           asrStatusBadgeEl.textContent = 'AI 聆聽中';
           asrStatusBadgeEl.style.display = 'inline';
@@ -944,6 +864,7 @@
         }
       } else if (code === 'ASR_CONNECTED') {
         asrActive = true;
+        asrAcceptingCaptions = true;
         if (asrStatusBadgeEl) {
           asrStatusBadgeEl.textContent = `AI 就緒 (${msg.status.engine || 'ASR'})`;
           asrStatusBadgeEl.style.display = 'inline';
@@ -951,7 +872,12 @@
       } else if (code === 'CAPTURE_STOPPED' || !msg.status.ok) {
         if (code === 'CAPTURE_STOPPED' || code === 'CAPTURE_FAILED') {
           asrActive = false;
+          asrAcceptingCaptions = false;
           asrStreamStartEpochMs = null;
+          if (acousticRing) acousticRing.reset();
+          clearCaptionOverlay('asr');
+          // 若停止 ASR 時影片本身有開啟 CC，立刻恢復讀取 CC 字幕
+          readYouTubeCaptions();
         }
         if (asrStatusBadgeEl) {
           asrStatusBadgeEl.textContent = msg.status.message || 'AI 待機';
@@ -962,6 +888,7 @@
     }
 
     if (msg.type === 'SHYS_ASR_CAPTION' && msg.frame && typeof msg.frame.text === 'string') {
+      if (!asrAcceptingCaptions) return;
       asrActive = true;
       // 僅在目前沒有原生 CC 字幕時才由 ASR 驅動字幕，確保 CC Mode 100% 優先
       const hasCc = Boolean(playerEl && playerEl.querySelector('.ytp-caption-segment'));
@@ -986,6 +913,7 @@
           sensitivity,
           dramaMode,
           streamStartEpochMs: asrStreamStartEpochMs,
+          config: activeConfig,
         });
         const now = performance.now();
         for (let i = 0; i < Math.min(charStates.length, plan.length); i++) {

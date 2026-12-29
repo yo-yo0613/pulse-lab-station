@@ -1,6 +1,6 @@
 # TROUBLESHOOTING_LOG.md — 歷史問題、除錯與修復紀錄
 
-> 盤點日期：2026-12-24 ｜ 每筆紀錄均對應實際 Git Commit 與原始碼。  
+> 最後更新：2026-12-29 ｜ 每筆紀錄均對應實際 Git Commit 與原始碼。  
 > 未在 Repo 找到量化重測數據者，明確標記「未量化／待實機覆核」。
 
 ---
@@ -26,6 +26,12 @@
 | 15 | 切換 `ShysSpecPreviewStage` 後 `takes.loud` 第 0 字「我」測試數值不符 | 測試資料 / 移植核對 | `b92f32d` | 已驗證（11/11 逐字 PASS） |
 | 16 | `DualKineticCanvas.tsx` 進入 `FREEZE_CAPTURE` 時覆寫 `ACTIVE` 最高動能快照（見 `PULSE_LAB_AUDIT.md`） | 邏輯 / 快照緩衝 | 未修（盤點發現） | **尚未修正** |
 | 17 | `DualKineticCanvas.tsx` 的 `playChargeTone()` 在 `kineticIndex > 30` 時每幀建立 `OscillatorNode` | 效能 / 音訊節流 | 未修（盤點發現） | **尚未修正** |
+| 18 | YouTube 外掛右上角控制膠囊被 `.ytp-chrome-top` 蓋住無法點擊／拖滑桿（`z-index: 35` + 未 `stopPropagation()`） | CSS / 事件穿透 | `96414cc` | 已驗證（實機 Chrome + `verify`） |
+| 19 | GitHub Actions `npm ci` 連續失敗（`package.json` vs `package-lock.json` 8 套件不同步 + Node 20 不相容） | CI/CD / 依賴管理 | `26a5bf4` | 已驗證（`npm ci` + CI #22 全綠） |
+| 20 | Vitest v8 報告 `extension/matsCaptionCore.js` 為 `0%`（`vm.runInNewContext` 未插樁） | 測試 / 覆蓋率 | `eb2d0fa` | 已驗證（`94.73%`；總覆蓋率 `91.11%`） |
+| 21 | Chrome MV3 Offscreen 載入 Whisper 報錯 `Failed to resolve module specifier "onnxruntime-web/webgpu"` + 缺 `asyncify.mjs` | MV3 / Bundling | `bd8f8a0` | 已驗證（實機 Chrome WebGPU 啟動出字） |
+| 22 | 滑鼠移入 YouTube 播放器導致無 CC 影片的 ASR AI 字幕瞬間消失 | DOM / 狀態競態 | `bd8f8a0` | 已驗證（Playwright 回歸測試 + 實機） |
+| 23 | GitHub Actions CI Playwright E2E 超時與 strict mode violation（彈窗關閉鈕改名 `關閉` 與 `關閉下載彈窗` 撞名） | E2E / Selector | `4528b19` | 已驗證（12/12 E2E PASS、CI #22 `1m 59s` 全綠） |
 
 ---
 
@@ -78,3 +84,26 @@
 - **Root Cause**：`--autoplay-policy=document-user-gesture-required` 與 Chromium Headless Shell 161 不相容。
 - **修正方式**：移除該 launch flag，維持預設限制權限測試。
 - **驗證結果**：E2E `11 / 11` 通過（見 `docs/QA_REPORT.md`）。
+
+### 案例 G：滑鼠移入 YouTube 播放器導致無 CC 影片的 ASR 字幕消失（`extension/content.js`）
+- **重現步驟**：在無 CC 影片啟動 Deepgram ASR 後，按 F5 重整或切換影片，再將滑鼠移進播放器上方。
+- **Expected Behavior**：AI 動態字幕持續顯示不受滑鼠移動影響。
+- **Actual Behavior**：滑鼠一移進播放器，AI 字幕立刻被清空；移出才重新出現。
+- **Root Cause**：兩層疊加——(1) `MutationObserver` 監聽整個 `.html5-video-player`，滑鼠移入觸發進度條 DOM 變動，呼叫 `readYouTubeCaptions()` 發現無 `.ytp-caption-segment` 就執行清空；(2) 重整頁面後新 `content.js` 的 `asrActive` 重置為 `false`，未收到先前的 `CAPTURE_ACTIVE`。
+- **修正方式**：收到任何 `SHYS_ASR_CAPTION` / `SHYS_ASR_ACOUSTIC` 即自動還原 `asrActive = true`，並新增 `lastCaptionSource`（`'cc' | 'asr'`），限制 CC 偵測器永遠只准清空自己產生的 CC 字幕（Commit `bd8f8a0`）。
+- **驗證結果**：`tests/e2e/youtubeExtensionDom.spec.ts` 新增回歸測試通過（2/2 PASS），實機確認修復。
+
+### 案例 H：Chrome MV3 Offscreen 裸模組名稱與缺少 ONNX WASM 變體（`extension/whisperRunner.js` / `scripts/sync-extension-vendor.mjs`）
+- **重現步驟**：在 `offscreen.html` 直接以 `<script type="module">` 載入 `transformers.web.min.js`。
+- **Expected Behavior**：本地 Whisper 初始化並開始下載模型。
+- **Actual Behavior**：先報 `Failed to resolve module specifier "onnxruntime-web/webgpu"`；打包後又報缺 `ort-wasm-simd-threaded.asyncify.mjs`。
+- **Root Cause**：Chrome 瀏覽器不認得裸 npm 模組名且 MV3 禁止遠端 JS；ONNX Runtime 依環境動態抓取 `asyncify` / `jspi` WASM 變體。
+- **修正方式**：用 Vite 以 ES format 打包單一本地 `whisperRunner.bundle.js`（保留 `import.meta.url` 且消除所有裸模組名），並複製全部 8 個 ONNX `.mjs/.wasm` 變體至 `extension/vendor/`，搭配 `manifest.json` `'wasm-unsafe-eval'` CSP 與 `numThreads = 1`（Commit `bd8f8a0`）。
+- **驗證結果**：實機 Chrome 無錯誤啟動 WebGPU，成功即時轉錄無 CC 中文影片。
+
+### 案例 I：GitHub Actions CI 從連續 21 次紅燈修到全綠（`26a5bf4` → `eb2d0fa` → `4528b19`）
+- **重現步驟**：推送程式碼至 `main` 觸發 `.github/workflows/ci.yml`。
+- **Expected Behavior**：`npm ci` → `lint` → `typecheck` → `format:check` → `test:coverage` → `build` → `test:e2e` 全數綠燈。
+- **Actual Behavior**：依序踩中 3 個真實 CI 問題：(1) `package.json` 與 `package-lock.json` 有 8 個 `devDependencies` 不同步＋`ci.yml` Node 20 不相容 `vitest 5 / jsdom 31`；(2) `matsCaptionCore.js` 透過 `vm.runInNewContext` 跑測試導致 v8 覆蓋率 `0%`，拉低總覆蓋率至 `68.48% < 80%`；(3) 下載彈窗關閉鈕改名 `關閉`，造成 Playwright 超時與 strict mode 與 `關閉下載彈窗` 撞名。
+- **修正方式**：對齊 `package.json` 並升 CI Node 至 `22`（`26a5bf4`）→ 改原生 ESM `import` 並補實質測試將覆蓋率拉至 `91.11% / 75.25%`（`eb2d0fa`）→ E2E 改 `exact: true` 並驗證 `.zip` 連結（`4528b19`）。
+- **驗證結果**：GitHub Actions **Run #22 全綠通過（`1m 59s`，68/68 Vitest + 12/12 Playwright E2E）**，未降低任何門檻。

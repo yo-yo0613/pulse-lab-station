@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SHYS 字幕樣式側邊面板</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <header class="sp-header">
+      <div class="sp-title-row">
+        <div>
+          <span class="sp-badge">SHYS // SIDE PANEL</span>
+          <h1>字幕樣式調校面板</h1>
+        </div>
+        <span id="syncPill" class="sp-sync-pill" title="修改參數將自動即時套用至開啟中的 YouTube 分頁">● 即時同步</span>
+      </div>
+      <p class="sp-subtitle">邊播 YouTube 邊調整，暫停或拖進度條面板不會關閉。</p>
+    </header>
+
+    <section class="sp-preview-card" aria-label="即時預覽">
+      <div class="sp-preview-stage" id="previewStage">
+        <canvas id="previewCanvas" class="sp-preview-canvas"></canvas>
+      </div>
+      <div class="sp-preview-controls">
+        <input
+          id="previewTextInput"
+          type="text"
+          value="我真的不想再說第二遍了！"
+          maxlength="24"
+          aria-label="自訂預覽測試文字"
+          placeholder="輸入自訂測試字幕…"
+        />
+        <div class="sp-preview-btns">
+          <button id="previewBurstBtn" type="button" class="btn-primary">💥 測試爆炸</button>
+          <button id="pushToYtBtn" type="button" class="btn-ghost" title="把測試字打到目前 YouTube 影片上確認位置與大小">
+            送到 YouTube 預覽
+          </button>
+          <button id="bgToggleBtn" type="button" class="btn-ghost" title="切換預覽區背景明暗">淺/深背景</button>
+        </div>
+      </div>
+    </section>
+
+    <main class="sp-sections">
+      <!-- 1. 文字設定 Typography -->
+      <details class="sp-card" open>
+        <summary><span>Aa 文字設定</span><span class="sp-summary-hint">字型、大小、位置</span></summary>
+        <div class="sp-body">
+          <div class="field">
+            <label for="fontFamily">字體選擇</label>
+            <select id="fontFamily"></select>
+          </div>
+
+          <div class="field-range" data-bind="typography.fontScalePct" data-unit="%">
+            <div class="field-head">
+              <label for="fontScalePct">字體大小倍率（100% = 原動態字級）</label>
+              <div class="num-wrap">
+                <input id="fontScalePctNum" type="number" />
+                <span class="unit">%</span>
+              </div>
+            </div>
+            <input id="fontScalePct" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="typography.fontWeight" data-unit="">
+            <div class="field-head">
+              <label for="fontWeight">一般字粗細</label>
+              <div class="num-wrap">
+                <input id="fontWeightNum" type="number" />
+              </div>
+            </div>
+            <input id="fontWeight" type="range" />
+          </div>
+
+          <div class="field-inline">
+            <label for="textColor">字體顏色</label>
+            <div class="color-wrap">
+              <input id="textColor" type="color" />
+              <input id="textColorHex" type="text" maxlength="7" aria-label="字體顏色 HEX" />
+            </div>
+          </div>
+
+          <div class="field-range" data-bind="typography.letterSpacingPx" data-unit="px">
+            <div class="field-head">
+              <label for="letterSpacingPx">字距</label>
+              <div class="num-wrap">
+                <input id="letterSpacingPxNum" type="number" />
+                <span class="unit">px</span>
+              </div>
+            </div>
+            <input id="letterSpacingPx" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="typography.lineHeight" data-unit="倍">
+            <div class="field-head">
+              <label for="lineHeight">行距 / 垂直基線</label>
+              <div class="num-wrap">
+                <input id="lineHeightNum" type="number" />
+                <span class="unit">倍</span>
+              </div>
+            </div>
+            <input id="lineHeight" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="typography.positionBottomPct" data-unit="%">
+            <div class="field-head">
+              <label for="positionBottomPct">字幕距底高度</label>
+              <div class="num-wrap">
+                <input id="positionBottomPctNum" type="number" />
+                <span class="unit">%</span>
+              </div>
+            </div>
+            <input id="positionBottomPct" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="typography.opacityPct" data-unit="%">
+            <div class="field-head">
+              <label for="opacityPct">字幕透明度</label>
+              <div class="num-wrap">
+                <input id="opacityPctNum" type="number" />
+                <span class="unit">%</span>
+              </div>
+            </div>
+            <input id="opacityPct" type="range" />
+          </div>
+        </div>
+      </details>
+
+      <!-- 2. 描邊與陰影 Stroke & Shadow -->
+      <details class="sp-card" open>
+        <summary><span>◻ 描邊與陰影</span><span class="sp-summary-hint">黑框粗細、陰影</span></summary>
+        <div class="sp-body">
+          <div class="field-inline">
+            <label for="strokeEnabled">啟用黑框／描邊</label>
+            <input id="strokeEnabled" type="checkbox" class="toggle" />
+          </div>
+
+          <div class="field-inline">
+            <label for="strokeColor">描邊顏色</label>
+            <div class="color-wrap">
+              <input id="strokeColor" type="color" />
+              <input id="strokeColorHex" type="text" maxlength="7" aria-label="描邊顏色 HEX" />
+            </div>
+          </div>
+
+          <div class="field-range" data-bind="stroke.widthScalePct" data-unit="%">
+            <div class="field-head">
+              <label for="strokeWidthScalePct">描邊粗細（100% = 原動態黑框）</label>
+              <div class="num-wrap">
+                <input id="strokeWidthScalePctNum" type="number" />
+                <span class="unit">%</span>
+              </div>
+            </div>
+            <input id="strokeWidthScalePct" type="range" />
+          </div>
+
+          <hr class="sp-divider" />
+
+          <div class="field-inline">
+            <label for="shadowEnabled">啟用陰影</label>
+            <input id="shadowEnabled" type="checkbox" class="toggle" />
+          </div>
+
+          <div class="field-inline">
+            <label for="shadowColor">陰影顏色</label>
+            <div class="color-wrap">
+              <input id="shadowColor" type="color" />
+              <input id="shadowColorHex" type="text" maxlength="7" aria-label="陰影顏色 HEX" />
+            </div>
+          </div>
+
+          <div class="field-range" data-bind="shadow.intensityPct" data-unit="%">
+            <div class="field-head">
+              <label for="shadowIntensityPct">陰影強度</label>
+              <div class="num-wrap">
+                <input id="shadowIntensityPctNum" type="number" />
+                <span class="unit">%</span>
+              </div>
+            </div>
+            <input id="shadowIntensityPct" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="shadow.blurPx" data-unit="px">
+            <div class="field-head">
+              <label for="shadowBlurPx">陰影模糊</label>
+              <div class="num-wrap">
+                <input id="shadowBlurPxNum" type="number" />
+                <span class="unit">px</span>
+              </div>
+            </div>
+            <input id="shadowBlurPx" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="shadow.offsetXPx" data-unit="px">
+            <div class="field-head">
+              <label for="shadowOffsetXPx">陰影水平偏移 X</label>
+              <div class="num-wrap">
+                <input id="shadowOffsetXPxNum" type="number" />
+                <span class="unit">px</span>
+              </div>
+            </div>
+            <input id="shadowOffsetXPx" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="shadow.offsetYPx" data-unit="px">
+            <div class="field-head">
+              <label for="shadowOffsetYPx">陰影垂直偏移 Y</label>
+              <div class="num-wrap">
+                <input id="shadowOffsetYPxNum" type="number" />
+                <span class="unit">px</span>
+              </div>
+            </div>
+            <input id="shadowOffsetYPx" type="range" />
+          </div>
+        </div>
+      </details>
+
+      <!-- 3. 動態特效 Animation -->
+      <details class="sp-card">
+        <summary><span>✦ 動態特效與音訊同步</span><span class="sp-summary-hint">強度、門檻、偏移 ms</span></summary>
+        <div class="sp-body">
+          <div class="field-inline">
+            <label for="animEnabled">啟用動態字體特效</label>
+            <input id="animEnabled" type="checkbox" class="toggle" />
+          </div>
+
+          <div class="field">
+            <label for="primaryEffect">爆發主特效類型</label>
+            <select id="primaryEffect">
+              <option value="auto">自動（依聲音切換刺刺 / 波紋 / 膨脹）</option>
+              <option value="spiky">鎖定：爆裂尖刺（Spiky）</option>
+              <option value="ripple">鎖定：高頻抖動波紋（Ripple）</option>
+              <option value="bulge">鎖定：持續膨脹（Bulge）</option>
+            </select>
+          </div>
+
+          <div class="fx-checks">
+            <label><input id="fxSpiky" type="checkbox" /> 尖刺 Spiky</label>
+            <label><input id="fxRipple" type="checkbox" /> 波紋 Ripple</label>
+            <label><input id="fxBulge" type="checkbox" /> 膨脹 Bulge</label>
+          </div>
+
+          <div class="field-range" data-bind="animation.speedPct" data-unit="%">
+            <div class="field-head">
+              <label for="speedPct">動畫速度</label>
+              <div class="num-wrap">
+                <input id="speedPctNum" type="number" />
+                <span class="unit">%</span>
+              </div>
+            </div>
+            <input id="speedPct" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="animation.durationMs" data-unit="ms">
+            <div class="field-head">
+              <label for="durationMs">爆發持續時間</label>
+              <div class="num-wrap">
+                <input id="durationMsNum" type="number" />
+                <span class="unit">ms</span>
+              </div>
+            </div>
+            <input id="durationMs" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="animation.intensityPct" data-unit="%">
+            <div class="field-head">
+              <label for="intensityPct">特效變形強度</label>
+              <div class="num-wrap">
+                <input id="intensityPctNum" type="number" />
+                <span class="unit">%</span>
+              </div>
+            </div>
+            <input id="intensityPct" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="animation.scalePct" data-unit="%">
+            <div class="field-head">
+              <label for="scalePct">爆發放大倍率</label>
+              <div class="num-wrap">
+                <input id="scalePctNum" type="number" />
+                <span class="unit">%</span>
+              </div>
+            </div>
+            <input id="scalePct" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="animation.sensitivity" data-unit="x">
+            <div class="field-head">
+              <label for="sensitivity">音訊觸發靈敏度</label>
+              <div class="num-wrap">
+                <input id="sensitivityNum" type="number" />
+                <span class="unit">x</span>
+              </div>
+            </div>
+            <input id="sensitivity" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="animation.triggerThreshold" data-unit="x">
+            <div class="field-head">
+              <label for="triggerThreshold">爆發觸發閾值（越低越容易爆）</label>
+              <div class="num-wrap">
+                <input id="triggerThresholdNum" type="number" />
+                <span class="unit">x</span>
+              </div>
+            </div>
+            <input id="triggerThreshold" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="animation.audioOffsetMs" data-unit="ms">
+            <div class="field-head">
+              <label for="audioOffsetMs">音訊與動畫時間偏移（預設 -80ms）</label>
+              <div class="num-wrap">
+                <input id="audioOffsetMsNum" type="number" />
+                <span class="unit">ms</span>
+              </div>
+            </div>
+            <input id="audioOffsetMs" type="range" />
+          </div>
+        </div>
+      </details>
+
+      <!-- 4. 對應規則 Mapping Rules (Step 1 即時可行項) -->
+      <details class="sp-card">
+        <summary><span>🎛 對應規則（聲音 → 視覺）</span><span class="sp-summary-hint">Step 1 即時近似</span></summary>
+        <div class="sp-body">
+          <div id="mappingRulesContainer" class="rules-list"></div>
+          <p class="sp-note">
+            ⓘ 音高（y）、停頓留白（gap）、氣音（blur）、漸弱（fadeout）列於 Step 2；字內液化（warp）、真顫音（vib/shake）、中文聲調（tone）與 13 種人工事件僅於網頁離線模式支援，此處不放無效開關。
+          </p>
+        </div>
+      </details>
+
+      <!-- 5. 協調規則 Coordination Rules (Step 1 整句排版) -->
+      <details class="sp-card">
+        <summary><span>📐 協調規則（整句排版防亂）</span><span class="sp-summary-hint">對齊、防重疊、上限</span></summary>
+        <div class="sp-body">
+          <div class="field-range" data-bind="coordination.smooth" data-unit="">
+            <div class="field-head">
+              <label for="cohSmooth">平滑化（即時 EMA 近似）</label>
+              <div class="num-wrap">
+                <input id="cohSmoothNum" type="number" />
+              </div>
+            </div>
+            <input id="cohSmooth" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="coordination.highlight" data-unit="個">
+            <div class="field-head">
+              <label for="cohHighlight">整句最多強調字數</label>
+              <div class="num-wrap">
+                <input id="cohHighlightNum" type="number" />
+                <span class="unit">個</span>
+              </div>
+            </div>
+            <input id="cohHighlight" type="range" />
+          </div>
+
+          <div class="field-range" data-bind="coordination.budget" data-unit="種">
+            <div class="field-head">
+              <label for="cohBudget">每個字最多特效數</label>
+              <div class="num-wrap">
+                <input id="cohBudgetNum" type="number" />
+                <span class="unit">種</span>
+              </div>
+            </div>
+            <input id="cohBudget" type="range" />
+          </div>
+
+          <div class="field-inline">
+            <label for="cohUpright">文字保持正向（停用旋轉傾斜）</label>
+            <input id="cohUpright" type="checkbox" class="toggle" />
+          </div>
+
+          <div class="field-inline">
+            <label for="cohBase">文字底部對齊</label>
+            <input id="cohBase" type="checkbox" class="toggle" />
+          </div>
+
+          <div class="field-range" data-bind="coordination.bm" data-unit="">
+            <div class="field-head">
+              <label for="cohBm">底部對齊程度（0 置中 ～ 1 貼底）</label>
+              <div class="num-wrap">
+                <input id="cohBmNum" type="number" />
+              </div>
+            </div>
+            <input id="cohBm" type="range" />
+          </div>
+
+          <div class="field-inline">
+            <label for="cohNoOv">自動避免重疊（展開大字自動推開）</label>
+            <input id="cohNoOv" type="checkbox" class="toggle" />
+          </div>
+
+          <p class="sp-note">
+            ⓘ 字距與時間微調已共用上方「文字設定」與「動態特效」單一欄位，避免重複設定；語調曲線與停頓換句列於 Step 2；整句液化（lineWarp / tex）保留於網頁離線模式。
+          </p>
+        </div>
+      </details>
+
+      <!-- 6. 預設組合與匯入匯出 Presets -->
+      <details class="sp-card">
+        <summary><span>★ 預設組合與匯入／匯出</span><span class="sp-summary-hint">儲存、分享設定檔</span></summary>
+        <div class="sp-body">
+          <div class="preset-save-row">
+            <input id="presetNameInput" type="text" maxlength="48" placeholder="命名這組設定（例：細黑框清爽版）" />
+            <button id="savePresetBtn" type="button" class="btn-primary">儲存組合</button>
+          </div>
+
+          <div class="preset-select-row">
+            <select id="presetSelect" aria-label="切換預設組合">
+              <option value="">— 尚未儲存自訂組合 —</option>
+            </select>
+            <button id="applyPresetBtn" type="button" class="btn-ghost">套用</button>
+            <button id="deletePresetBtn" type="button" class="btn-danger">刪除</button>
+          </div>
+
+          <hr class="sp-divider" />
+
+          <div class="io-btns">
+            <button id="exportFileBtn" type="button" class="btn-ghost">⬇ 匯出設定檔 (.json)</button>
+            <button id="importFileBtn" type="button" class="btn-ghost">⬆ 匯入設定檔 (.json)</button>
+            <input id="importFileInput" type="file" accept=".json,application/json" hidden />
+          </div>
+
+          <button id="resetDefaultBtn" type="button" class="btn-reset">↺ 恢復專案原始預設值</button>
+          <div id="statusToast" class="sp-toast" role="status" aria-live="polite"></div>
+        </div>
+      </details>
+    </main>
+
+    <script src="matsCaptionCore.js"></script>
+    <script src="subtitleConfig.js"></script>
+    <script src="subtitleRenderer.js"></script>
+    <script src="sidepanel.js"></script>
+  </body>
+</html>
