@@ -14,6 +14,7 @@ import { Sliders, Mic } from 'lucide-react';
 import { SharePage } from './components/SharePage';
 import { SeeHowYouSpeakApp } from './components/SeeHowYouSpeakApp';
 import { ShysV2ShowcaseApp } from './components/shys-v2/ShysV2ShowcaseApp';
+import { SubtitleAdminStudio } from './components/shys-v2/SubtitleAdminStudio';
 import { SpeakSharePage } from './components/SpeakSharePage';
 import { MobileWebRemote } from './components/MobileWebRemote';
 
@@ -302,16 +303,17 @@ function PulseLabStationApp({ onSwitchToSpeak }: PulseLabStationAppProps) {
   );
 }
 
-function getInitialMode(): 'v2' | 'speak' | 'pulse' {
+function getInitialMode(): 'v2' | 'speak' | 'pulse' | 'admin' {
   if (typeof window === 'undefined') return 'v2';
   const search = window.location.search;
+  if (search.includes('mode=admin') || window.location.hash.startsWith('#/admin')) return 'admin';
   if (search.includes('mode=pulse')) return 'pulse';
   if (search.includes('mode=speak')) return 'speak';
   return 'v2';
 }
 
 export function App() {
-  const [appMode, setAppMode] = useState<'v2' | 'speak' | 'pulse'>(getInitialMode);
+  const [appMode, setAppMode] = useState<'v2' | 'speak' | 'pulse' | 'admin'>(getInitialMode);
 
   if (typeof window !== 'undefined') {
     if (
@@ -335,6 +337,19 @@ export function App() {
     ) {
       return <SharePage />;
     }
+  }
+
+  if (appMode === 'admin') {
+    return (
+      <SubtitleAdminStudio
+        onBackToHome={() => {
+          setAppMode('v2');
+          const url = new URL(window.location.href);
+          url.searchParams.delete('mode');
+          window.history.pushState({}, '', url.toString());
+        }}
+      />
+    );
   }
 
   if (appMode === 'v2') {
