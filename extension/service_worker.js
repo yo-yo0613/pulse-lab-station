@@ -62,8 +62,21 @@
     return { ok: true, tabId };
   }
 
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || typeof msg.type !== 'string') return;
+
+    if (msg.type === 'SHYS_OPEN_SIDEPANEL') {
+      const windowId = typeof msg.windowId === 'number' ? msg.windowId : sender?.tab?.windowId;
+      if (chrome.sidePanel && typeof chrome.sidePanel.open === 'function' && typeof windowId === 'number') {
+        void chrome.sidePanel
+          .open({ windowId })
+          .then(() => sendResponse({ ok: true }))
+          .catch((err) => sendResponse({ ok: false, error: err?.message || 'SIDEPANEL_OPEN_FAILED' }));
+        return true;
+      }
+      sendResponse({ ok: false, error: 'SIDEPANEL_UNSUPPORTED' });
+      return;
+    }
 
     if (msg.type === 'SHYS_START_ASR_CAPTURE') {
       void startCaptureForTab(msg.tabId, msg.asrConfig)

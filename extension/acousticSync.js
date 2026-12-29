@@ -111,7 +111,28 @@
     const clippedText = extractLatestPhrase(frame.text, 14);
     if (!clippedText) return [];
 
-    const sensitivity = clamp(options?.sensitivity ?? 1.15, 0.5, 2.2);
+    const cfg = options?.config || null;
+    const animCfg = cfg?.animation || null;
+    const sensitivity = clamp(
+      options?.sensitivity ?? animCfg?.sensitivity ?? 1.15,
+      0.5,
+      2.2
+    );
+    const triggerThreshold = clamp(
+      options?.triggerThreshold ?? animCfg?.triggerThreshold ?? 1.45,
+      1.05,
+      2.2
+    );
+    const audioOffsetMs = clamp(
+      options?.audioOffsetMs ?? animCfg?.audioOffsetMs ?? -80,
+      -500,
+      500
+    );
+    const animEnabled = animCfg ? animCfg.enabled !== false : true;
+    const effectsAllowed = animCfg?.effects || { spiky: true, ripple: true, bulge: true };
+    const primaryEffect = animCfg?.primaryEffect || 'auto';
+    const scaleFactor = clamp((animCfg?.scalePct ?? 135) / 135, 0.74, 1.5);
+    const baseFontWeight = clamp(cfg?.typography?.fontWeight ?? 600, 400, 900);
     const isDemo = (options?.dramaMode || 'demo') === 'demo';
     const gain = isDemo ? 1.0 : 0.65;
     const baseAvg = Math.max(0.02, typeof avgRms === 'number' && Number.isFinite(avgRms) ? avgRms : 0.06);
@@ -126,7 +147,7 @@
     if (!frame.isFinal) {
       const liveStats = ringBuffer ? ringBuffer.queryRecent(nowMs, 260) : null;
       const liveRatio = liveStats ? (liveStats.peakRms / baseAvg) * sensitivity : 1;
-      const tailBoost = clamp((liveRatio - 1.0) * 0.35 * gain, 0, 0.28);
+      const tailBoost = animEnabled ? clamp((liveRatio - 1.0) * 0.35 * gain, 0, 0.28) : 0;
       return chars.map((ch, idx) => {
         const isTail = idx >= chars.length - 2 && !/[，。！？、,.!?…\s]/.test(ch);
         return {
@@ -134,7 +155,7 @@
           idx,
           sizeMul: isTail ? 1.0 + tailBoost : 0.96,
           sx: 1.0,
-          weight: isTail && liveRatio > 1.15 ? 800 : 600,
+          weight: isTail && liveRatio > 1.15 ? Math.min(900, baseFontWeight + 200) : baseFontWeight,
           yOff: isTail ? -tailBoost * 16 : 0,
           rot: 0,
           alpha: isTail ? 0.96 : 0.86,
@@ -165,8 +186,8 @@
 
         let stats;
         if (streamEpochMs !== null && typeof w.start === 'number' && typeof w.end === 'number') {
-          const sMs = streamEpochMs + w.start * 1000 - 80;
-          const eMs = streamEpochMs + Math.max(w.end, w.start + 0.12) * 1000 + 80;
+          const sMs = streamEpochMs + w.start * 1000 + audioOffsetMs;
+          const eMs = streamEpochMs + Math.max(w.end, w.start + 0.12) * 1000 + audioOffsetMs + 160;
           stats = ringBuffer.queryWindow(sMs, eMs);
         }
         if (!stats || stats.sampleCount === 0) {
@@ -196,43 +217,62 @@
       const ratio = (stats.peakRms / baseAvg) * sensitivity;
       const isPunct = /[，。！？、,.!?…\s]/.test(ch);
 
-      const isPeak = !isPunct && ratio > 1.45 && peakCount < 2;
+      const isPeak = animEnabled && !isPunct && ratio > triggerThreshold && peakCount < 2;
       const isSustained =
-        !isPunct && !isPeak && stretchCount < 1 && (entry.durationSec >= 0.45 || ratio > 1.28);
+        animEnabled &&
+        !isPunct &&
+        !isPeak &&
+        stretchCount < 1 &&
+        (entry.durationSec >= 0.45 || ratio > Math.max(1.15, triggerThreshold - 0.17));
       const isTense =
-        !isPunct && !isPeak && !isSustained && tenseCount < 1 && stats.peakHighFreq > 0.5 && ratio > 1.12;
+        animEnabled &&
+        !isPunct &&
+        !isPeak &&
+        !isSustained &&
+        tenseCount < 1 &&
+        stats.peakHighFreq > 0.5 &&
+        ratio > 1.12;
       const isQuiet = ratio < 0.78;
 
       if (isPeak) {
         peakCount += 1;
+        let peakFx = 'spiky';
+        let peakFxAmt = 0.48 + 0.16 * gain;
+        if (primaryEffect !== 'auto') {
+          peakFx = effectsAllowed[primaryEffect] ? primaryEffect : 'none';
+          peakFxAmt = peakFx === 'ripple' ? 2.4 * gain : peakFx === 'bulge' ? 0.45 : peakFxAmt;
+        } else if (!effectsAllowed.spiky) {
+          peakFx = 'none';
+        }
         return {
           ch,
           idx,
-          sizeMul: 1.34 + clamp((ratio - 1.4) * 0.3, 0, 0.22) * gain,
+          sizeMul: (1.34 + clamp((ratio - 1.4) * 0.3, 0, 0.22) * gain) * scaleFactor,
           sx: 1.04,
           weight: 900,
           yOff: -9 * gain,
           rot: (seededRnd(idx * 13 + 5) > 0.5 ? 1 : -1) * (4 + 2.5 * gain),
           alpha: 1,
           blur: 0,
-          fx: 'spiky',
-          fxAmt: 0.48 + 0.16 * gain,
+          fx: peakFx,
+          fxAmt: peakFx === 'none' ? 0 : peakFxAmt,
         };
       }
       if (isSustained) {
         stretchCount += 1;
+        const allowBulge = effectsAllowed.bulge && isDemo && ratio > Math.max(1.18, triggerThreshold - 0.13);
         return {
           ch,
           idx,
-          sizeMul: 1.14 + 0.14 * gain,
+          sizeMul: (1.14 + 0.14 * gain) * Math.max(1, scaleFactor * 0.95),
           sx: 1.32 + 0.2 * gain,
           weight: 800,
           yOff: -4 * gain,
           rot: -3 * gain,
           alpha: 1,
           blur: 0,
-          fx: isDemo && ratio > 1.32 ? 'bulge' : 'none',
-          fxAmt: 0.38,
+          fx: allowBulge ? 'bulge' : 'none',
+          fxAmt: allowBulge ? 0.38 : 0,
         };
       }
       if (isTense) {
@@ -247,8 +287,8 @@
           rot: (seededRnd(idx * 7) - 0.5) * 7 * gain,
           alpha: 0.96,
           blur: 0,
-          fx: 'ripple',
-          fxAmt: 2.0 * gain,
+          fx: effectsAllowed.ripple ? 'ripple' : 'none',
+          fxAmt: effectsAllowed.ripple ? 2.0 * gain : 0,
         };
       }
       if (isQuiet) {
@@ -257,7 +297,7 @@
           idx,
           sizeMul: 0.88,
           sx: 1.0,
-          weight: 500,
+          weight: Math.max(400, baseFontWeight - 100),
           yOff: 3,
           rot: 0,
           alpha: 0.82,
@@ -273,7 +313,7 @@
         idx,
         sizeMul: 1.0,
         sx: 1.0,
-        weight: 600,
+        weight: baseFontWeight,
         yOff: 0,
         rot: 0,
         alpha: 0.96,

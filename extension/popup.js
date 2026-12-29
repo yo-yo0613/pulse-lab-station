@@ -1,4 +1,5 @@
 const toggleBtn = document.getElementById('toggleBtn');
+const openSidePanelBtn = document.getElementById('openSidePanelBtn');
 const asrEngineSelect = document.getElementById('asrEngineSelect');
 const deepgramKeyInput = document.getElementById('deepgramKeyInput');
 const asrCaptureBtn = document.getElementById('asrCaptureBtn');
@@ -35,6 +36,21 @@ toggleBtn?.addEventListener('click', () => {
       renderState(next);
     });
   });
+});
+
+openSidePanelBtn?.addEventListener('click', async () => {
+  const tab = await getActiveTab();
+  if (!tab || typeof tab.windowId !== 'number') return;
+  try {
+    if (chrome.sidePanel && typeof chrome.sidePanel.open === 'function') {
+      await chrome.sidePanel.open({ windowId: tab.windowId });
+      window.close();
+      return;
+    }
+  } catch {
+    // fallback to service worker relay
+  }
+  chrome.runtime.sendMessage({ type: 'SHYS_OPEN_SIDEPANEL', windowId: tab.windowId });
 });
 
 asrEngineSelect?.addEventListener('change', () => {
