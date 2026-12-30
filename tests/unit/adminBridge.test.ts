@@ -1,6 +1,27 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import AdminBridge from '../../extension/adminBridge.js';
 import SubtitleConfig from '../../extension/subtitleConfig.js';
+
+/**
+ * Validates Chrome Extension Match Pattern grammar per official spec:
+ * https://developer.chrome.com/docs/extensions/develop/concepts/match-patterns
+ * Wildcard `*` in host is ONLY allowed as `*` alone or `*.<domain>`, NEVER mid-host like `foo-*.vercel.app`.
+ */
+function isValidChromeMatchPattern(pattern: string): boolean {
+  if (pattern === '<all_urls>') return true;
+  const match = /^(https?|ftp|\*):\/\/([^/]+)(\/.*)$/.exec(pattern);
+  if (!match) return false;
+  const hostWithPort = match[2];
+  const hostOnly = hostWithPort.replace(/:\d+$/, '');
+  if (hostOnly === '*') return true;
+  if (hostOnly.startsWith('*.')) {
+    const rest = hostOnly.slice(2);
+    return rest.length > 0 && !rest.includes('*') && /^[a-zA-Z0-9.-]+$/.test(rest);
+  }
+  return !hostOnly.includes('*') && /^[a-zA-Z0-9.-]+$/.test(hostOnly);
+}
 
 function createMockWindow(origin = 'https://pulse-lab-station.vercel.app') {
   const posted: Array<{ message: unknown; targetOrigin: string }> = [];
@@ -66,6 +87,33 @@ function createMockChrome() {
 }
 
 describe('extension/adminBridge.js (Option A Live Config Sync)', () => {
+  it('enforces valid Chrome MV3 match patterns across extension/manifest.json', () => {
+    // Guard against mid-host wildcard regression (invalid in Chrome MV3)
+    expect(isValidChromeMatchPattern('https://pulse-lab-station-*.vercel.app/*')).toBe(false);
+    expect(isValidChromeMatchPattern('https://pulse-lab-station.vercel.app/*')).toBe(true);
+    expect(isValidChromeMatchPattern('https://*.hf.co/*')).toBe(true);
+
+    const manifestPath = resolve(process.cwd(), 'extension/manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      host_permissions?: string[];
+      content_scripts?: Array<{ matches?: string[] }>;
+      web_accessible_resources?: Array<{ matches?: string[] }>;
+    };
+
+    const allPatterns: string[] = [
+      ...(manifest.host_permissions || []),
+      ...(manifest.content_scripts || []).flatMap((cs) => cs.matches || []),
+      ...(manifest.web_accessible_resources || []).flatMap((war) => war.matches || []),
+    ];
+
+    expect(allPatterns.length).toBeGreaterThan(0);
+    for (const pattern of allPatterns) {
+      expect(isValidChromeMatchPattern(pattern), `Invalid Chrome match pattern: ${pattern}`).toBe(
+        true
+      );
+    }
+  });
+
   it('rejects untrusted origins, wrong sources, and invalid payloads', () => {
     const win = createMockWindow('https://pulse-lab-station.vercel.app');
     const chromeApi = createMockChrome();
