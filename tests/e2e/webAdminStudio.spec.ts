@@ -76,12 +76,26 @@ test.describe('Web Admin Studio Interactive QA (?mode=admin)', () => {
     await expect(page.getByText('ev:kaiti')).toBeVisible();
     await expect(page.getByText('ev:surprise')).toBeVisible();
 
-    // 6. Verify One-shot + Hold is default in Animation tab and can switch to continuous
+    // 6. Verify One-shot + Hold is default, freezes canvas pixels bit-for-bit after morph completes, and can switch to continuous
     await page.getByRole('button', { name: /動態特效與音訊/ }).click();
     const playbackSelect = page.getByTestId('admin-playback-mode');
     await expect(playbackSelect).toHaveValue('hold');
+
+    // Wait for all staggered chars to complete their one-shot morph (~1.6s), then compare two snapshots 1.2s apart
+    await page.waitForTimeout(1800);
+    const holdFrame1 = await previewCanvas.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    await page.waitForTimeout(1200);
+    const holdFrame2 = await previewCanvas.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    expect(holdFrame2).toBe(holdFrame1);
+
+    // Switch to continuous mode and verify canvas pixels keep animating
     await playbackSelect.selectOption('continuous');
     await expect(playbackSelect).toHaveValue('continuous');
+    await page.waitForTimeout(250);
+    const contFrame1 = await previewCanvas.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    await page.waitForTimeout(350);
+    const contFrame2 = await previewCanvas.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+    expect(contFrame2).not.toBe(contFrame1);
 
     // 7. Verify Option A Bridge handshake updates top-bar connection status pill & syncs incoming config
     await page.evaluate(() => {

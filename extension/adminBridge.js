@@ -4,13 +4,16 @@
   const ALLOWED_ORIGINS = Object.freeze([
     'https://pulse-lab-station.vercel.app',
     'http://localhost:5173',
+    'http://localhost:4173',
     'http://127.0.0.1:4173',
   ]);
 
+  const VERCEL_PREVIEW_ORIGIN_RE = /^https:\/\/pulse-lab-station-[a-z0-9-]+\.vercel\.app$/;
   const CHANNEL = 'shys-admin-bridge-v1';
 
   function isAllowedOrigin(origin) {
-    return typeof origin === 'string' && ALLOWED_ORIGINS.includes(origin);
+    if (typeof origin !== 'string') return false;
+    return ALLOWED_ORIGINS.includes(origin) || VERCEL_PREVIEW_ORIGIN_RE.test(origin);
   }
 
   function createAdminBridge(deps) {

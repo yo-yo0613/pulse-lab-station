@@ -71,7 +71,11 @@ describe('extension/adminBridge.js (Option A Live Config Sync)', () => {
     const chromeApi = createMockChrome();
     const bridge = AdminBridge.createAdminBridge({ win, chromeApi, configMod: SubtitleConfig });
 
-    // Untrusted origin
+    // Untrusted origin (including spoofed Vercel app)
+    expect(
+      AdminBridge.isAllowedOrigin('https://pulse-lab-station-git-feat-hold-abc.vercel.app')
+    ).toBe(true);
+    expect(AdminBridge.isAllowedOrigin('https://evil-pulse-lab-station.vercel.app')).toBe(false);
     bridge.handleWindowMessage({
       source: win,
       origin: 'https://evil.example.com',
