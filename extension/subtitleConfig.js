@@ -1008,6 +1008,7 @@ var ShysSubtitleConfig = (function(exports) {
 		"ripple",
 		"bulge"
 	];
+	var PLAYBACK_MODE_VALUES = ["hold", "continuous"];
 	var DEFAULT_SUBTITLE_CONFIG = Object.freeze({
 		schemaVersion: 1,
 		typography: Object.freeze({
@@ -1035,6 +1036,7 @@ var ShysSubtitleConfig = (function(exports) {
 		}),
 		animation: Object.freeze({
 			enabled: true,
+			playbackMode: "hold",
 			primaryEffect: "auto",
 			effects: Object.freeze({
 				spiky: true,
@@ -1258,6 +1260,7 @@ var ShysSubtitleConfig = (function(exports) {
 			},
 			animation: {
 				enabled: typeof a.enabled === "boolean" ? a.enabled : def.animation.enabled,
+				playbackMode: PLAYBACK_MODE_VALUES.includes(a.playbackMode) ? a.playbackMode : def.animation.playbackMode,
 				primaryEffect: PRIMARY_EFFECT_VALUES.includes(a.primaryEffect) ? a.primaryEffect : def.animation.primaryEffect,
 				effects: {
 					spiky: typeof fx.spiky === "boolean" ? fx.spiky : def.animation.effects.spiky,

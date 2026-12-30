@@ -1,0 +1,160 @@
+import { describe, expect, it, vi } from 'vitest';
+import AdminBridge from '../../extension/adminBridge.js';
+import SubtitleConfig from '../../extension/subtitleConfig.js';
+
+function createMockWindow(origin = 'https://pulse-lab-station.vercel.app') {
+  const posted: Array<{ message: unknown; targetOrigin: string }> = [];
+  const listeners = new Map<string, Set<(ev: unknown) => void>>();
+  return {
+    location: { origin },
+    posted,
+    postMessage(message: unknown, targetOrigin: string) {
+      posted.push({ message, targetOrigin });
+    },
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: unknown) => void) {
+      listeners.get(type)?.delete(fn);
+    },
+  };
+}
+
+function createMockChrome() {
+  const store: Record<string, unknown> = {};
+  const changeListeners = new Set<
+    (changes: Record<string, { newValue: unknown }>, area: string) => void
+  >();
+  const setSpy = vi.fn((items: Record<string, unknown>, cb?: () => void) => {
+    const changes: Record<string, { newValue: unknown }> = {};
+    Object.entries(items).forEach(([k, v]) => {
+      store[k] = v;
+      changes[k] = { newValue: v };
+    });
+    cb?.();
+    changeListeners.forEach((fn) => fn(changes, 'local'));
+  });
+  return {
+    store,
+    setSpy,
+    runtime: { getManifest: () => ({ version: '1.3.1' }) },
+    storage: {
+      local: {
+        get: (defaults: Record<string, unknown>, cb: (res: Record<string, unknown>) => void) => {
+          const out: Record<string, unknown> = {};
+          Object.keys(defaults).forEach((k) => {
+            out[k] = k in store ? store[k] : defaults[k];
+          });
+          cb(out);
+        },
+        set: setSpy,
+      },
+      onChanged: {
+        addListener: (fn: (changes: Record<string, { newValue: unknown }>, area: string) => void) =>
+          changeListeners.add(fn),
+        removeListener: (
+          fn: (changes: Record<string, { newValue: unknown }>, area: string) => void
+        ) => changeListeners.delete(fn),
+      },
+    },
+    triggerExternalStorageUpdate(key: string, value: unknown) {
+      store[key] = value;
+      changeListeners.forEach((fn) => fn({ [key]: { newValue: value } }, 'local'));
+    },
+  };
+}
+
+describe('extension/adminBridge.js (Option A Live Config Sync)', () => {
+  it('rejects untrusted origins, wrong sources, and invalid payloads', () => {
+    const win = createMockWindow('https://pulse-lab-station.vercel.app');
+    const chromeApi = createMockChrome();
+    const bridge = AdminBridge.createAdminBridge({ win, chromeApi, configMod: SubtitleConfig });
+
+    // Untrusted origin
+    bridge.handleWindowMessage({
+      source: win,
+      origin: 'https://evil.example.com',
+      data: { channel: AdminBridge.CHANNEL, type: 'SHYS_ADMIN_SYNC_CONFIG', config: {} },
+    });
+    // Wrong window source (e.g. iframe)
+    bridge.handleWindowMessage({
+      source: {},
+      origin: 'https://pulse-lab-station.vercel.app',
+      data: { channel: AdminBridge.CHANNEL, type: 'SHYS_ADMIN_SYNC_CONFIG', config: {} },
+    });
+    expect(chromeApi.setSpy).not.toHaveBeenCalled();
+
+    // Invalid config payload returns error ack without writing storage
+    bridge.handleWindowMessage({
+      source: win,
+      origin: 'https://pulse-lab-station.vercel.app',
+      data: { channel: AdminBridge.CHANNEL, type: 'SHYS_ADMIN_SYNC_CONFIG', config: 'bad' },
+    });
+    expect(chromeApi.setSpy).not.toHaveBeenCalled();
+    expect(win.posted[win.posted.length - 1].message).toMatchObject({
+      type: 'SHYS_EXT_SYNC_ACK',
+      ok: false,
+    });
+  });
+
+  it('sanitizes incoming config, writes to chrome.storage.local, prevents echo loops, and relays Side Panel updates back', () => {
+    const win = createMockWindow('https://pulse-lab-station.vercel.app');
+    const chromeApi = createMockChrome();
+    const bridge = AdminBridge.createAdminBridge({ win, chromeApi, configMod: SubtitleConfig });
+    bridge.attach();
+
+    // Attach announces readiness
+    expect(win.posted[0].message).toMatchObject({
+      channel: AdminBridge.CHANNEL,
+      type: 'SHYS_EXT_BRIDGE_READY',
+      version: '1.3.1',
+    });
+
+    // Sync config with out-of-range values -> must be clamped via Shared Core sanitizeConfig
+    const rawCfg = SubtitleConfig.cloneDefaultConfig();
+    rawCfg.typography.letterSpacingPx = 999; // max 24
+    rawCfg.animation.playbackMode = 'continuous';
+
+    bridge.handleWindowMessage({
+      source: win,
+      origin: 'https://pulse-lab-station.vercel.app',
+      data: { channel: AdminBridge.CHANNEL, type: 'SHYS_ADMIN_SYNC_CONFIG', config: rawCfg },
+    });
+
+    expect(chromeApi.setSpy).toHaveBeenCalledTimes(1);
+    const saved = chromeApi.store[SubtitleConfig.STORAGE_KEYS.activeConfig] as ReturnType<
+      typeof SubtitleConfig.cloneDefaultConfig
+    >;
+    expect(saved.typography.letterSpacingPx).toBe(24);
+    expect(saved.animation.playbackMode).toBe('continuous');
+
+    // Echo loop guard: storage.onChanged from our own write must NOT post SHYS_EXT_CONFIG_UPDATED back
+    const updatedEventsBefore = win.posted.filter(
+      (p) => (p.message as { type?: string }).type === 'SHYS_EXT_CONFIG_UPDATED'
+    );
+    expect(updatedEventsBefore).toHaveLength(0);
+
+    // Sending identical config again must skip redundant storage.set
+    bridge.handleWindowMessage({
+      source: win,
+      origin: 'https://pulse-lab-station.vercel.app',
+      data: { channel: AdminBridge.CHANNEL, type: 'SHYS_ADMIN_SYNC_CONFIG', config: saved },
+    });
+    expect(chromeApi.setSpy).toHaveBeenCalledTimes(1);
+
+    // External update (e.g. from Side Panel) MUST relay SHYS_EXT_CONFIG_UPDATED to Web Admin
+    const fromSidePanel = SubtitleConfig.cloneDefaultConfig();
+    fromSidePanel.stroke.widthScalePct = 55;
+    chromeApi.triggerExternalStorageUpdate(SubtitleConfig.STORAGE_KEYS.activeConfig, fromSidePanel);
+
+    const updatedEventsAfter = win.posted.filter(
+      (p) => (p.message as { type?: string }).type === 'SHYS_EXT_CONFIG_UPDATED'
+    );
+    expect(updatedEventsAfter).toHaveLength(1);
+    expect(
+      (updatedEventsAfter[0].message as { config: { stroke: { widthScalePct: number } } }).config
+        .stroke.widthScalePct
+    ).toBe(55);
+  });
+});

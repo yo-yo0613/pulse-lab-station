@@ -76,6 +76,29 @@ test.describe('Web Admin Studio Interactive QA (?mode=admin)', () => {
     await expect(page.getByText('ev:kaiti')).toBeVisible();
     await expect(page.getByText('ev:surprise')).toBeVisible();
 
+    // 6. Verify One-shot + Hold is default in Animation tab and can switch to continuous
+    await page.getByRole('button', { name: /動態特效與音訊/ }).click();
+    const playbackSelect = page.getByTestId('admin-playback-mode');
+    await expect(playbackSelect).toHaveValue('hold');
+    await playbackSelect.selectOption('continuous');
+    await expect(playbackSelect).toHaveValue('continuous');
+
+    // 7. Verify Option A Bridge handshake updates top-bar connection status pill & syncs incoming config
+    await page.evaluate(() => {
+      window.postMessage(
+        {
+          channel: 'shys-admin-bridge-v1',
+          type: 'SHYS_EXT_BRIDGE_READY',
+          version: '1.3.1',
+          config: null,
+        },
+        window.location.origin
+      );
+    });
+    await expect(page.getByTestId('admin-ext-status')).toContainText(
+      '已連線 YouTube 外掛 (v1.3.1)'
+    );
+
     expect(pageErrors).toEqual([]);
   });
 });

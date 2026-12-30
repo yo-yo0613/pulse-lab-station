@@ -21,6 +21,7 @@ import {
   sanitizeHexColor,
   sanitizePresets,
   upsertPreset,
+  type AnimationPlaybackMode,
   type PrimaryEffectMode,
   type SubtitleConfig,
   type SubtitlePreset,
@@ -44,6 +45,7 @@ import { SHYS_SPEC_PRESETS } from './ShysSpecPreviewStage';
 
 const LS_CONFIG_KEY = 'shys_web_admin_active_config_v1';
 const LS_PRESETS_KEY = 'shys_web_admin_presets_v1';
+const ADMIN_BRIDGE_CHANNEL = 'shys-admin-bridge-v1';
 
 // 包含全部 14 種事件標記的測試範例，方便設計組員在網頁後台逐項驗證事件規則
 export const ADMIN_EVENT_SHOWCASE_PRESET: { id: string; label: string; chars: ShysRawChar[] } = {
@@ -195,7 +197,7 @@ export function buildOfflinePreviewStates(
     return {
       ch: node.c,
       idx,
-      bornAt: now,
+      bornAt: config.animation.playbackMode === 'hold' ? now + idx * 65 : now,
       sizeMul,
       sx,
       sy,
@@ -299,6 +301,10 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
   const [lightBg, setLightBg] = useState(false);
   const [profileMode, setProfileMode] = useState<'web' | 'extension'>('web');
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
+  const [extBridge, setExtBridge] = useState<{ connected: boolean; version: string }>({
+    connected: false,
+    version: '',
+  });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -307,12 +313,80 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
   const rightPanelRef = useRef<HTMLElement | null>(null);
   const spikeAtRef = useRef<number | null>(performance.now());
   const previewStatesRef = useRef<SubtitleCharState[]>([]);
+  const lastBridgeJsonRef = useRef<string>('');
+  const bridgeSyncTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (rightPanelRef.current) {
       rightPanelRef.current.scrollTop = 0;
     }
   }, [activeTab]);
+
+  // 同機即時同步 Bridge（網頁後台 ↔ Chrome 外掛 Side Panel / YouTube 雙向同步，不觸發迴圈）
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== window || event.origin !== window.location.origin) return;
+      const data = event.data as Record<string, unknown> | null;
+      if (!data || typeof data !== 'object' || data.channel !== ADMIN_BRIDGE_CHANNEL) return;
+
+      if (data.type === 'SHYS_EXT_BRIDGE_READY') {
+        const ver = typeof data.version === 'string' ? data.version : '1.3.1';
+        setExtBridge({ connected: true, version: ver });
+        if (data.config && typeof data.config === 'object') {
+          const incoming = sanitizeConfig(data.config);
+          const serialized = JSON.stringify(incoming);
+          lastBridgeJsonRef.current = serialized;
+          setConfig(incoming);
+          try {
+            window.localStorage.setItem(LS_CONFIG_KEY, serialized);
+          } catch {
+            // ignore quota errors
+          }
+        }
+        return;
+      }
+
+      if (data.type === 'SHYS_EXT_CONFIG_UPDATED' && data.config) {
+        const incoming = sanitizeConfig(data.config);
+        const serialized = JSON.stringify(incoming);
+        if (serialized === lastBridgeJsonRef.current) return;
+        lastBridgeJsonRef.current = serialized;
+        setConfig(incoming);
+        try {
+          window.localStorage.setItem(LS_CONFIG_KEY, serialized);
+        } catch {
+          // ignore quota errors
+        }
+      }
+    };
+
+    window.addEventListener('message', onMessage);
+    window.postMessage(
+      { channel: ADMIN_BRIDGE_CHANNEL, type: 'SHYS_ADMIN_PING' },
+      window.location.origin
+    );
+    return () => {
+      window.removeEventListener('message', onMessage);
+      if (bridgeSyncTimerRef.current !== null) {
+        window.clearTimeout(bridgeSyncTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const serialized = JSON.stringify(config);
+    if (serialized === lastBridgeJsonRef.current) return;
+    if (bridgeSyncTimerRef.current !== null) {
+      window.clearTimeout(bridgeSyncTimerRef.current);
+    }
+    bridgeSyncTimerRef.current = window.setTimeout(() => {
+      lastBridgeJsonRef.current = serialized;
+      window.postMessage(
+        { channel: ADMIN_BRIDGE_CHANNEL, type: 'SHYS_ADMIN_SYNC_CONFIG', config },
+        window.location.origin
+      );
+    }, 45);
+  }, [config]);
 
   const showToast = (msg: string, isError = false) => {
     setToast({ msg, isError });
@@ -443,7 +517,7 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
           profile: profileMode === 'web' ? WEB_QUALITY_PROFILE : EXTENSION_REALTIME_PROFILE,
         });
 
-        // 協調規則 lineWarp：直接呼叫既有 applyWholeLineLiquify（不重寫演算法）
+        // 協調規則 lineWarp：直接呼叫既有 applyWholeLineLiquify（不重寫演算法；hold 模式下定格最終筆刷形狀）
         const warpStates = previewStatesRef.current.filter((st) => st.fx === 'liquify' && st.fxAmt > 0);
         if (
           config.animation.enabled &&
@@ -451,13 +525,22 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
           warpStates.length > 0 &&
           lineWarpCanvasRef.current
         ) {
-          const brushes = warpStates.map((st) => ({
-            cx: (cssW / (previewStatesRef.current.length + 1)) * (st.idx + 1),
-            cy: cssH * 0.62 + st.yOff,
-            r: Math.max(22, 34 * config.coordination.tex),
-            dx: Math.sin(now / 360 + st.idx) * Math.min(14, st.fxAmt * 0.7),
-            dy: Math.cos(now / 420 + st.idx) * Math.min(10, st.fxAmt * 0.5),
-          }));
+          const isHold = config.animation.playbackMode === 'hold';
+          const holdDurMs = Math.max(
+            140,
+            config.animation.durationMs / Math.max(0.3, config.animation.speedPct / 100)
+          );
+          const brushes = warpStates.map((st) => {
+            const ageMs = Math.max(0, now - (st.bornAt || now));
+            const phase = isHold ? Math.min(ageMs, holdDurMs) : now;
+            return {
+              cx: (cssW / (previewStatesRef.current.length + 1)) * (st.idx + 1),
+              cy: cssH * 0.62 + st.yOff,
+              r: Math.max(22, 34 * config.coordination.tex),
+              dx: Math.sin(phase / 360 + st.idx) * Math.min(14, st.fxAmt * 0.7),
+              dy: Math.cos(phase / 420 + st.idx) * Math.min(10, st.fxAmt * 0.5),
+            };
+          });
           applyWholeLineLiquify(cv, lineWarpCanvasRef.current, brushes, 0, 0, cssW, dpr, 8);
           ctx.save();
           ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -586,7 +669,19 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span
+            data-testid="admin-ext-status"
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+              extBridge.connected
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                : 'border-white/15 bg-zinc-900 text-zinc-400'
+            }`}
+          >
+            {extBridge.connected
+              ? `● 已連線 YouTube 外掛 (v${extBridge.version})`
+              : '○ 未偵測到外掛（僅本機預覽）'}
+          </span>
           <button
             type="button"
             onClick={handleExportJson}
@@ -968,6 +1063,25 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
                   className="accent-white"
                 />
               </label>
+              <div className="space-y-1">
+                <label htmlFor="admin-playback-mode" className="text-xs text-zinc-300">
+                  動畫播放模式
+                </label>
+                <select
+                  id="admin-playback-mode"
+                  data-testid="admin-playback-mode"
+                  value={config.animation.playbackMode}
+                  onChange={(e) =>
+                    updateConfig((c) => {
+                      c.animation.playbackMode = e.target.value as AnimationPlaybackMode;
+                    })
+                  }
+                  className="w-full rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-2 text-xs text-white"
+                >
+                  <option value="hold">變形後定格（One-shot + Hold，預設）</option>
+                  <option value="continuous">持續動態（循環浮動）</option>
+                </select>
+              </div>
               <div className="space-y-1">
                 <label className="text-xs text-zinc-300">爆發主特效類型</label>
                 <select

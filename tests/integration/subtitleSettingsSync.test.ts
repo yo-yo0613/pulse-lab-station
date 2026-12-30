@@ -200,4 +200,76 @@ describe('Subtitle settings integration: renderer + acoustic sync + stress', () 
 
     expect(ctx.clearRect).toHaveBeenCalledTimes(200);
   });
+
+  it('One-shot + Hold mode freezes glyph position and scale after animation completes while letting new chars animate independently', () => {
+    const holdCfg = SubtitleConfig.cloneDefaultConfig();
+    expect(holdCfg.animation.playbackMode).toBe('hold');
+
+    const charStates = [
+      {
+        ch: '爆',
+        idx: 0,
+        bornAt: 1000,
+        sizeMul: 1.5,
+        sx: 1.25,
+        weight: 900,
+        yOff: -12,
+        rot: 8,
+        alpha: 1,
+        blur: 0,
+        shakePx: 6,
+        vibPx: 4,
+        fx: 'none',
+        fxAmt: 0,
+      },
+      {
+        ch: '新',
+        idx: 1,
+        bornAt: 3000, // appears 2s later
+        sizeMul: 1.2,
+        sx: 1.0,
+        weight: 700,
+        yOff: 0,
+        rot: 0,
+        alpha: 1,
+        blur: 0,
+        shakePx: 0,
+        vibPx: 0,
+        fx: 'none',
+        fxAmt: 0,
+      },
+    ];
+
+    const renderAt = (now: number) => {
+      const ctx = createMockCanvas2dContext();
+      SubtitleRenderer.renderSubtitleFrame({
+        ctx,
+        width: 960,
+        height: 220,
+        dpr: 1,
+        charStates,
+        now,
+        spikeEnv: { active: true, amplitude: 0.9 },
+        dramaMode: 'demo',
+        config: holdCfg,
+      });
+      return {
+        translates: (ctx.translate as ReturnType<typeof vi.fn>).mock.calls,
+        scales: (ctx.scale as ReturnType<typeof vi.fn>).mock.calls,
+      };
+    };
+
+    // At t = 3050ms: char 0 ('爆') is already finished (> 565ms) and frozen; char 1 ('新') just spawned (50ms) and is still entering
+    const mid = renderAt(3050);
+    // At t = 5000ms and t = 9000ms: both chars are finished and MUST stay 100% frozen (zero jitter / drift)
+    const after1 = renderAt(5000);
+    const after2 = renderAt(9000);
+
+    // Earlier char 0 stayed frozen at identical coordinates even while char 1 was animating at t=3050
+    expect(mid.translates[0]).toEqual(after1.translates[0]);
+    expect(after1.translates).toEqual(after2.translates);
+    expect(after1.scales).toEqual(after2.scales);
+    // Char 1 moved from entering offset (t=3050) to its final settled position (t=5000)
+    expect(mid.translates[1][1]).toBeGreaterThan(after1.translates[1][1]);
+  });
 });

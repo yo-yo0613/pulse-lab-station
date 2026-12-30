@@ -903,6 +903,7 @@
           : text.slice(-14);
       if (!phrase) return;
 
+      const prevStates = charStates.slice();
       lastCaptionSource = 'asr';
       currentCaptionText = phrase;
       rebuildCharSpans(currentCaptionText);
@@ -919,8 +920,11 @@
         for (let i = 0; i < Math.min(charStates.length, plan.length); i++) {
           const p = plan[i];
           const st = charStates[i];
+          const prev = prevStates[i];
+          const keepBornAt =
+            prev && prev.ch === st.ch && prev.fx === p.fx && typeof prev.bornAt === 'number';
           st.locked = Boolean(msg.frame.isFinal);
-          st.bornAt = now;
+          st.bornAt = keepBornAt ? prev.bornAt : now;
           st.sizeMul = p.sizeMul;
           st.sx = p.sx;
           st.weight = p.weight;

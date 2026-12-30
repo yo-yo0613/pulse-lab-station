@@ -980,6 +980,7 @@ var ShysSubtitleRenderer = (function(exports) {
 		"ripple",
 		"bulge"
 	];
+	var PLAYBACK_MODE_VALUES = ["hold", "continuous"];
 	var DEFAULT_SUBTITLE_CONFIG = Object.freeze({
 		schemaVersion: 1,
 		typography: Object.freeze({
@@ -1007,6 +1008,7 @@ var ShysSubtitleRenderer = (function(exports) {
 		}),
 		animation: Object.freeze({
 			enabled: true,
+			playbackMode: "hold",
 			primaryEffect: "auto",
 			effects: Object.freeze({
 				spiky: true,
@@ -1227,6 +1229,7 @@ var ShysSubtitleRenderer = (function(exports) {
 			},
 			animation: {
 				enabled: typeof a.enabled === "boolean" ? a.enabled : def.animation.enabled,
+				playbackMode: PLAYBACK_MODE_VALUES.includes(a.playbackMode) ? a.playbackMode : def.animation.playbackMode,
 				primaryEffect: PRIMARY_EFFECT_VALUES.includes(a.primaryEffect) ? a.primaryEffect : def.animation.primaryEffect,
 				effects: {
 					spiky: typeof fx.spiky === "boolean" ? fx.spiky : def.animation.effects.spiky,
@@ -1633,6 +1636,8 @@ var ShysSubtitleRenderer = (function(exports) {
 		const baseY = H * shysClamp(.68 - (cfg.typography.lineHeight - 1.25) * .08, .48, .78);
 		const maxDrawSz = items.reduce((m, it) => Math.max(m, Math.max(16, it.sz * fitScale)), 16);
 		const T = now / 1e3 * speedMul;
+		const isHoldMode = cfg.animation.playbackMode === "hold";
+		const holdDurSec = Math.max(.14, cfg.animation.durationMs / 1e3 / Math.max(.3, speedMul));
 		const positions = items.map((it) => {
 			const drawMl = it.ml * fitScale;
 			const drawW = it.w * fitScale;
@@ -1675,20 +1680,25 @@ var ShysSubtitleRenderer = (function(exports) {
 		for (let i = 0; i < positions.length; i++) {
 			const { st, drawSz, cx, yOff, baseAlignOff, effectiveSx, effectiveFx } = positions[i];
 			if (!st.ch || !st.ch.trim()) continue;
-			const age = (now - (st.bornAt || now)) / 1e3;
+			const age = Math.max(0, (now - (st.bornAt || now)) / 1e3);
 			const popDur = .14 / Math.max(.3, speedMul);
 			const pop = animEnabled ? shysEase(age / popDur) : 1;
 			const enterY = animEnabled ? (1 - pop) * 14 : 0;
-			const shakeAmp = animEnabled ? (st.shakePx || 0) * fitScale : 0;
-			const vibAmp = animEnabled ? (st.vibPx || 0) * fitScale : 0;
-			const jitterX = (shakeAmp ? Math.sin(T * 42 + st.idx * 2.1) * shakeAmp : 0) + (vibAmp ? Math.sin(T * 58 + st.idx * 3.7) * vibAmp * .45 : 0);
-			const jitterY = (shakeAmp ? Math.cos(T * 37 + st.idx * 1.9) * shakeAmp * .7 : 0) + (vibAmp ? Math.cos(T * 64 + st.idx * 2.9) * vibAmp * .45 : 0);
-			const txOff = animEnabled ? (st.txOff || 0) * fitScale : 0;
+			const holdProgress = isHoldMode ? shysClamp(age / holdDurSec, 0, 1) : 1;
+			const holdEase = isHoldMode ? shysEase(holdProgress) : 1;
+			const isFrozen = isHoldMode && holdProgress >= 1;
+			const charT = isHoldMode ? holdEase * holdDurSec : T;
+			const morphMul = isHoldMode ? .25 + .75 * holdEase : 1;
+			const shakeAmp = animEnabled && !isFrozen ? (st.shakePx || 0) * fitScale : 0;
+			const vibAmp = animEnabled && !isFrozen ? (st.vibPx || 0) * fitScale : 0;
+			const jitterX = (shakeAmp ? Math.sin(charT * 42 + st.idx * 2.1) * shakeAmp : 0) + (vibAmp ? Math.sin(charT * 58 + st.idx * 3.7) * vibAmp * .45 : 0);
+			const jitterY = (shakeAmp ? Math.cos(charT * 37 + st.idx * 1.9) * shakeAmp * .7 : 0) + (vibAmp ? Math.cos(charT * 64 + st.idx * 2.9) * vibAmp * .45 : 0);
+			const txOff = animEnabled ? (st.txOff || 0) * fitScale * (isHoldMode ? holdEase : 1) : 0;
 			const cy = baseY + yOff + enterY + baseAlignOff + jitterY;
 			ctx.save();
 			ctx.translate(cx + txOff + jitterX, cy);
-			if (animEnabled && !coh.upright && st.rot !== 0) ctx.rotate(st.rot * Math.PI / 180);
-			const burstBoost = animEnabled && effectiveFx === "spiky" && spikeEnv && spikeEnv.active ? 1 + .12 * intensityMul * spikeEnv.amplitude : 1;
+			if (animEnabled && !coh.upright && st.rot !== 0) ctx.rotate(st.rot * (isHoldMode ? holdEase : 1) * Math.PI / 180);
+			const burstBoost = animEnabled && !isHoldMode && effectiveFx === "spiky" && spikeEnv && spikeEnv.active ? 1 + .12 * intensityMul * spikeEnv.amplitude : 1;
 			const effectiveSy = animEnabled && typeof st.sy === "number" ? st.sy : 1;
 			ctx.scale(effectiveSx * burstBoost, effectiveSy * burstBoost);
 			ctx.globalAlpha = shysClamp(st.alpha * (.35 + .65 * pop) * globalOpacity, .15, 1);
@@ -1705,17 +1715,18 @@ var ShysSubtitleRenderer = (function(exports) {
 				ctx.restore();
 			}
 			if (effectiveFx === "spiky") {
-				const amt = shysClamp(st.fxAmt * intensityMul * crackScale * (spikeEnv && spikeEnv.active ? .85 + .45 * spikeEnv.amplitude : .72), .2, 1.45);
-				const dim = drawSpikyGlyph(scratchCanvas, st.ch, drawSz, drawWeight, amt, T, st.idx + 3, activeFontFamily, rgb, activeProfile);
+				const spikeMul = isHoldMode ? .95 * morphMul : spikeEnv && spikeEnv.active ? .85 + .45 * spikeEnv.amplitude : .72;
+				const amt = shysClamp(st.fxAmt * intensityMul * crackScale * spikeMul, .2, 1.45);
+				const dim = drawSpikyGlyph(scratchCanvas, st.ch, drawSz, drawWeight, amt, charT, st.idx + 3, activeFontFamily, rgb, activeProfile);
 				ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
 			} else if (effectiveFx === "liquify") {
-				const dim = drawLiquifyGlyph(scratchCanvas, st.ch, drawSz, drawWeight, shysClamp(st.fxAmt * intensityMul, .5, 24), T, st.idx + 7, shysClamp(coh.tex, .5, 2.5), activeFontFamily, rgb, activeProfile);
+				const dim = drawLiquifyGlyph(scratchCanvas, st.ch, drawSz, drawWeight, shysClamp(st.fxAmt * intensityMul * morphMul, .5, 24), charT, st.idx + 7, shysClamp(coh.tex, .5, 2.5), activeFontFamily, rgb, activeProfile);
 				ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
 			} else if (effectiveFx === "ripple") {
-				const dim = drawRippleGlyph(scratchCanvas, st.ch, drawSz, drawWeight, shysClamp(st.fxAmt * intensityMul, .8, 6), T, activeFontFamily, rgb, activeProfile);
+				const dim = drawRippleGlyph(scratchCanvas, st.ch, drawSz, drawWeight, shysClamp(st.fxAmt * intensityMul * morphMul, .8, 6), charT, activeFontFamily, rgb, activeProfile);
 				ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
 			} else if (effectiveFx === "bulge") {
-				const dim = drawBulgeGlyph(scratchCanvas, st.ch, drawSz, drawWeight, shysClamp(st.fxAmt * intensityMul, .15, .85), activeFontFamily, rgb, activeProfile);
+				const dim = drawBulgeGlyph(scratchCanvas, st.ch, drawSz, drawWeight, shysClamp(st.fxAmt * intensityMul * morphMul, .15, .85), activeFontFamily, rgb, activeProfile);
 				ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
 			} else {
 				if (st.blur > .2) ctx.filter = `blur(${st.blur.toFixed(1)}px)`;

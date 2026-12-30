@@ -162,6 +162,8 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
   const baseY = H * shysClamp(0.68 - (cfg.typography.lineHeight - 1.25) * 0.08, 0.48, 0.78);
   const maxDrawSz = items.reduce((m, it) => Math.max(m, Math.max(16, it.sz * fitScale)), 16);
   const T = (now / 1000) * speedMul;
+  const isHoldMode = cfg.animation.playbackMode === 'hold';
+  const holdDurSec = Math.max(0.14, cfg.animation.durationMs / 1000 / Math.max(0.3, speedMul));
 
   const positions = items.map((it) => {
     const drawMl = it.ml * fitScale;
@@ -204,29 +206,37 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
 
     if (!st.ch || !st.ch.trim()) continue;
 
-    const age = (now - (st.bornAt || now)) / 1000;
+    const age = Math.max(0, (now - (st.bornAt || now)) / 1000);
     const popDur = 0.14 / Math.max(0.3, speedMul);
     const pop = animEnabled ? shysEase(age / popDur) : 1;
     const enterY = animEnabled ? (1 - pop) * 14 : 0;
-    const shakeAmp = animEnabled ? (st.shakePx || 0) * fitScale : 0;
-    const vibAmp = animEnabled ? (st.vibPx || 0) * fitScale : 0;
+
+    // One-shot Animation + Hold：每個字依各自 bornAt 播放一次變形後即定格最終形狀，停止持續浮動／抖動
+    const holdProgress = isHoldMode ? shysClamp(age / holdDurSec, 0, 1) : 1;
+    const holdEase = isHoldMode ? shysEase(holdProgress) : 1;
+    const isFrozen = isHoldMode && holdProgress >= 1;
+    const charT = isHoldMode ? holdEase * holdDurSec : T;
+    const morphMul = isHoldMode ? 0.25 + 0.75 * holdEase : 1;
+
+    const shakeAmp = animEnabled && !isFrozen ? (st.shakePx || 0) * fitScale : 0;
+    const vibAmp = animEnabled && !isFrozen ? (st.vibPx || 0) * fitScale : 0;
     const jitterX =
-      (shakeAmp ? Math.sin(T * 42 + st.idx * 2.1) * shakeAmp : 0) +
-      (vibAmp ? Math.sin(T * 58 + st.idx * 3.7) * vibAmp * 0.45 : 0);
+      (shakeAmp ? Math.sin(charT * 42 + st.idx * 2.1) * shakeAmp : 0) +
+      (vibAmp ? Math.sin(charT * 58 + st.idx * 3.7) * vibAmp * 0.45 : 0);
     const jitterY =
-      (shakeAmp ? Math.cos(T * 37 + st.idx * 1.9) * shakeAmp * 0.7 : 0) +
-      (vibAmp ? Math.cos(T * 64 + st.idx * 2.9) * vibAmp * 0.45 : 0);
-    const txOff = animEnabled ? (st.txOff || 0) * fitScale : 0;
+      (shakeAmp ? Math.cos(charT * 37 + st.idx * 1.9) * shakeAmp * 0.7 : 0) +
+      (vibAmp ? Math.cos(charT * 64 + st.idx * 2.9) * vibAmp * 0.45 : 0);
+    const txOff = animEnabled ? (st.txOff || 0) * fitScale * (isHoldMode ? holdEase : 1) : 0;
     const cy = baseY + yOff + enterY + baseAlignOff + jitterY;
 
     ctx.save();
     ctx.translate(cx + txOff + jitterX, cy);
     if (animEnabled && !coh.upright && st.rot !== 0) {
-      ctx.rotate((st.rot * Math.PI) / 180);
+      ctx.rotate((st.rot * (isHoldMode ? holdEase : 1) * Math.PI) / 180);
     }
 
     const burstBoost =
-      animEnabled && effectiveFx === 'spiky' && spikeEnv && spikeEnv.active
+      animEnabled && !isHoldMode && effectiveFx === 'spiky' && spikeEnv && spikeEnv.active
         ? 1 + 0.12 * intensityMul * spikeEnv.amplitude
         : 1;
     const effectiveSy = animEnabled && typeof st.sy === 'number' ? st.sy : 1;
@@ -248,21 +258,19 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
     }
 
     if (effectiveFx === 'spiky') {
-      const amt = shysClamp(
-        st.fxAmt *
-          intensityMul *
-          crackScale *
-          (spikeEnv && spikeEnv.active ? 0.85 + 0.45 * spikeEnv.amplitude : 0.72),
-        0.2,
-        1.45
-      );
+      const spikeMul = isHoldMode
+        ? 0.95 * morphMul
+        : spikeEnv && spikeEnv.active
+          ? 0.85 + 0.45 * spikeEnv.amplitude
+          : 0.72;
+      const amt = shysClamp(st.fxAmt * intensityMul * crackScale * spikeMul, 0.2, 1.45);
       const dim = drawSpikyGlyph(
         scratchCanvas,
         st.ch,
         drawSz,
         drawWeight,
         amt,
-        T,
+        charT,
         st.idx + 3,
         activeFontFamily,
         rgb,
@@ -275,8 +283,8 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
         st.ch,
         drawSz,
         drawWeight,
-        shysClamp(st.fxAmt * intensityMul, 0.5, 24),
-        T,
+        shysClamp(st.fxAmt * intensityMul * morphMul, 0.5, 24),
+        charT,
         st.idx + 7,
         shysClamp(coh.tex, 0.5, 2.5),
         activeFontFamily,
@@ -290,8 +298,8 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
         st.ch,
         drawSz,
         drawWeight,
-        shysClamp(st.fxAmt * intensityMul, 0.8, 6.0),
-        T,
+        shysClamp(st.fxAmt * intensityMul * morphMul, 0.8, 6.0),
+        charT,
         activeFontFamily,
         rgb,
         activeProfile
@@ -303,7 +311,7 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
         st.ch,
         drawSz,
         drawWeight,
-        shysClamp(st.fxAmt * intensityMul, 0.15, 0.85),
+        shysClamp(st.fxAmt * intensityMul * morphMul, 0.15, 0.85),
         activeFontFamily,
         rgb,
         activeProfile

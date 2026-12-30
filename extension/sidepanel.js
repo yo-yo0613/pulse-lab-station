@@ -10,6 +10,7 @@
   let presets = [];
   let saveTimer = null;
   let toastTimer = null;
+  let lastSyncedJson = '';
 
   // 預覽區狀態
   const previewStage = document.getElementById('previewStage');
@@ -105,8 +106,10 @@
     if (syncPill) syncPill.textContent = '● 同步中…';
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
+      lastSyncedJson = JSON.stringify(currentConfig);
       void Config.saveActiveConfig(null, currentConfig).then((saved) => {
         currentConfig = saved;
+        lastSyncedJson = JSON.stringify(saved);
         if (syncPill) syncPill.textContent = '● 已同步 YouTube';
       });
     }, 35);
@@ -211,6 +214,9 @@
 
     const primarySel = document.getElementById('primaryEffect');
     if (primarySel) primarySel.value = currentConfig.animation.primaryEffect;
+
+    const playbackSel = document.getElementById('playbackMode');
+    if (playbackSel) playbackSel.value = currentConfig.animation.playbackMode || 'hold';
 
     renderMappingRulesUi();
     applyPreviewCanvasFilter();
@@ -394,6 +400,13 @@
       }, true);
     });
 
+    const playbackSel = document.getElementById('playbackMode');
+    playbackSel?.addEventListener('change', () => {
+      applyConfigChange((cfg) => {
+        cfg.animation.playbackMode = playbackSel.value;
+      }, true);
+    });
+
     previewTextInput?.addEventListener('input', () => {
       buildPreviewStates(previewTextInput.value, true);
     });
@@ -556,10 +569,27 @@
     syncRangeBoundsFromConfig();
     bindControls();
     currentConfig = await Config.loadActiveConfig(null);
+    lastSyncedJson = JSON.stringify(currentConfig);
     presets = await Config.loadPresets(null);
     syncUiFromConfig();
     renderPresetOptions();
     buildPreviewStates(previewTextInput ? previewTextInput.value : '', true);
+
+    // 雙向即時同步：當網頁管理後台更新 chrome.storage.local 時，自動更新 Side Panel UI（不觸發回寫迴圈）
+    const activeKey = Config.STORAGE_KEYS?.activeConfig || 'shysSubtitleConfig';
+    globalThis.chrome?.storage?.onChanged?.addListener((changes, areaName) => {
+      if (areaName && areaName !== 'local') return;
+      if (!changes || !changes[activeKey]) return;
+      const incoming = Config.sanitizeConfig(changes[activeKey].newValue);
+      const serialized = JSON.stringify(incoming);
+      if (serialized === lastSyncedJson) return;
+      lastSyncedJson = serialized;
+      currentConfig = incoming;
+      syncUiFromConfig();
+      buildPreviewStates(previewTextInput ? previewTextInput.value : '', true);
+      if (syncPill) syncPill.textContent = '● 已由後台同步';
+    });
+
     startPreviewLoop();
   }
 

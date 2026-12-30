@@ -31,6 +31,7 @@ export interface FontFamilyOption {
 }
 
 export type PrimaryEffectMode = 'auto' | 'spiky' | 'ripple' | 'bulge';
+export type AnimationPlaybackMode = 'hold' | 'continuous';
 
 export interface SubtitleConfig {
   schemaVersion: number;
@@ -59,6 +60,7 @@ export interface SubtitleConfig {
   };
   animation: {
     enabled: boolean;
+    playbackMode: AnimationPlaybackMode;
     primaryEffect: PrimaryEffectMode;
     effects: {
       spiky: boolean;
@@ -124,6 +126,7 @@ export const FONT_FAMILY_OPTIONS: readonly FontFamilyOption[] = Object.freeze([
 ]);
 
 const PRIMARY_EFFECT_VALUES: readonly PrimaryEffectMode[] = ['auto', 'spiky', 'ripple', 'bulge'];
+const PLAYBACK_MODE_VALUES: readonly AnimationPlaybackMode[] = ['hold', 'continuous'];
 
 export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = Object.freeze({
   schemaVersion: SCHEMA_VERSION,
@@ -152,6 +155,7 @@ export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = Object.freeze({
   }),
   animation: Object.freeze({
     enabled: true,
+    playbackMode: 'hold' as AnimationPlaybackMode,
     primaryEffect: 'auto' as PrimaryEffectMode,
     effects: Object.freeze({
       spiky: true,
@@ -352,6 +356,9 @@ export function sanitizeConfig(raw: unknown): SubtitleConfig {
     },
     animation: {
       enabled: typeof a.enabled === 'boolean' ? a.enabled : def.animation.enabled,
+      playbackMode: PLAYBACK_MODE_VALUES.includes(a.playbackMode as AnimationPlaybackMode)
+        ? (a.playbackMode as AnimationPlaybackMode)
+        : def.animation.playbackMode,
       primaryEffect: PRIMARY_EFFECT_VALUES.includes(a.primaryEffect as PrimaryEffectMode)
         ? (a.primaryEffect as PrimaryEffectMode)
         : def.animation.primaryEffect,
