@@ -1,6 +1,6 @@
 # TROUBLESHOOTING_LOG.md — 歷史問題、除錯與修復紀錄
 
-> 最後更新：2026-12-29 ｜ 每筆紀錄均對應實際 Git Commit 與原始碼。  
+> 最後更新：2026-12-30 ｜ 每筆紀錄均對應實際 Git Commit 與原始碼。  
 > 未在 Repo 找到量化重測數據者，明確標記「未量化／待實機覆核」。
 
 ---
@@ -32,6 +32,15 @@
 | 21 | Chrome MV3 Offscreen 載入 Whisper 報錯 `Failed to resolve module specifier "onnxruntime-web/webgpu"` + 缺 `asyncify.mjs` | MV3 / Bundling | `bd8f8a0` | 已驗證（實機 Chrome WebGPU 啟動出字） |
 | 22 | 滑鼠移入 YouTube 播放器導致無 CC 影片的 ASR AI 字幕瞬間消失 | DOM / 狀態競態 | `bd8f8a0` | 已驗證（Playwright 回歸測試 + 實機） |
 | 23 | GitHub Actions CI Playwright E2E 超時與 strict mode violation（彈窗關閉鈕改名 `關閉` 與 `關閉下載彈窗` 撞名） | E2E / Selector | `4528b19` | 已驗證（12/12 E2E PASS、CI #22 `1m 59s` 全綠） |
+| 24 | Side Panel 與設定模組出現 `FIELD_BOUNDS`、`DEFAULT_CONFIG`、`sanitizeConfig` 重複定義（AI Slop） | 維護性 / DRY | `5dd42ab` | 已驗證（精簡 189 行、79/79 PASS） |
+| 25 | 網頁與 YouTube 外掛各自維護字形特效原始碼且參數漂移（30刺/24fps vs 28刺/20fps） | 架構 / Shared Core | `02deb17` | 已驗證（Parity Test + `sync:ext-core`） |
+| 26 | 重複啟動無 CC 捕捉報錯 `Cannot capture a tab with an active stream.` | MV3 / 串流生命週期 | `0d902be` | 已驗證（6 項生命週期測試 + 實機 Chrome） |
+| 27 | 啟動無 CC 捕捉報錯 `Extension has not been invoked for the current page (see activeTab permission)` | MV3 / 權限與手勢 | `a2a564a` | 已驗證（實機 Chrome Deepgram 出字） |
+| 28 | 停止 ASR、關閉 MATS 或重載外掛後，舊動態字幕殘留於 YouTube 畫面不動 | 資源清理 / 狀態同步 | `4f90489` | 已驗證（Playwright 生命週期 E2E 4/4 PASS） |
+| 29 | 獨立網頁後台右側無法獨立捲動、拖滑桿觸發藍色反白停在 `0.55`、切分類未回頂端 | CSS / 互動 UX | `a692fbe` | 已驗證（Playwright 真實滑鼠拖曳與滾輪 E2E） |
+| 30 | 網頁後台 39 項規則有 29 項僅更新下方表格、未反映在中央預覽畫布 | 資料流 / 引擎接線 | `9eb9f34` | 已驗證（實機截圖 + 97/97 測試） |
+| 31 | 字幕持續浮動抖動、官網首頁每 4 秒淡出重播、Vercel Preview 連不到 `adminBridge` | 動畫生命週期 / 跨域同步 | `fd84707`, `c582a1e`, `d826437` | 已驗證（實機 Chrome 雙向同步 + 像素定格 E2E 6/6） |
+| 32 | 網頁後台預覽文字後方預設出現灰色虛線（`coh.curve`） | 視覺預設值 / 規則解耦 | `07497d9` | 已驗證（101/101 PASS + 實機確認） |
 
 ---
 
@@ -107,3 +116,40 @@
 - **Actual Behavior**：依序踩中 3 個真實 CI 問題：(1) `package.json` 與 `package-lock.json` 有 8 個 `devDependencies` 不同步＋`ci.yml` Node 20 不相容 `vitest 5 / jsdom 31`；(2) `matsCaptionCore.js` 透過 `vm.runInNewContext` 跑測試導致 v8 覆蓋率 `0%`，拉低總覆蓋率至 `68.48% < 80%`；(3) 下載彈窗關閉鈕改名 `關閉`，造成 Playwright 超時與 strict mode 與 `關閉下載彈窗` 撞名。
 - **修正方式**：對齊 `package.json` 並升 CI Node 至 `22`（`26a5bf4`）→ 改原生 ESM `import` 並補實質測試將覆蓋率拉至 `91.11% / 75.25%`（`eb2d0fa`）→ E2E 改 `exact: true` 並驗證 `.zip` 連結（`4528b19`）。
 - **驗證結果**：GitHub Actions **Run #22 全綠通過（`1m 59s`，68/68 Vitest + 12/12 Playwright E2E）**，未降低任何門檻。
+
+### 案例 J：Chrome MV3 `tabCapture` 兩連環權限與串流洩漏（`0d902be` → `a2a564a`）
+- **現象**：第一次報 `Cannot capture a tab with an active stream.`；修完後實機又報 `Extension has not been invoked for the current page (see activeTab permission)`。
+- **為什麼會這樣（Root Cause）**：
+  1. MV3 Service Worker 閒置 30 秒會自動休眠，記憶體裡的 `activeCapturedTabId` 被清空，但 Offscreen 裡的 `MediaStream` 還活著，再次啟動就被 Chrome 擋下。
+  2. `manifest.json` 沒宣告 `"activeTab"`，且把 `tabCapture.getMediaStreamId()` 放在 Service Worker 非同步清理完才呼叫，導致使用者點擊 Popup 的瞬間授權（user gesture）已過期。
+- **會有什麼問題**：使用者換片、重載外掛或重啟 ASR 時完全抓不到音訊，甚至誤以為是 Deepgram API Key 壞掉。
+- **怎麼解決**：① Service Worker 啟動前先問 Offscreen `SHYS_OFFSCREEN_GET_STATE` 同步狀態並釋放舊串流；② `manifest.json` 補上 `"activeTab"`，改在 `popup.js` 點擊按鈕當下**同步**先取得 `streamId` 再傳給 Service Worker。
+- **驗證結果**：`tests/unit/tabCaptureLifecycle.test.ts`（6/6 PASS）＋實機 Chrome Deepgram 正常出字。
+
+### 案例 K：停止 ASR／關閉 MATS／重載外掛後舊字幕殘留（`4f90489`）
+- **現象**：按「停止捕捉」、切 `MATS OFF` 或在 `chrome://extensions` 重新載入外掛後，YouTube 畫面上還卡著最後一句動態字不會消失。
+- **為什麼會這樣（Root Cause）**：停止時沒清 Canvas 與 `charStates`，且網路上還在飛的最後一幀 `SHYS_ASR_CAPTION` 晚到又把字畫回去；外掛重載後舊 `content.js` 成為孤兒腳本，沒偵測到自身已失效。
+- **怎麼解決**：新增 `clearCaptionOverlay()`、`asrAcceptingCaptions` 閘門丟棄晚到幀，並在 `requestAnimationFrame` 偵測 `chrome.runtime.id` 變成 `undefined` 時自動銷毀舊 `#mats-yt-host`。
+- **驗證結果**：`tests/e2e/youtubeExtensionDom.spec.ts` 新增生命週期回歸測試（4/4 PASS）。
+
+### 案例 L：獨立網頁管理後台捲動失靈、滑桿拖曳變文字反白與 29 項規則未接畫布（`a692fbe` → `9eb9f34`）
+- **現象**：滑鼠滾輪會捲動整頁而不是右側設定欄；拖曳「平滑化」滑桿數值卡在 `0.55` 卻反白一整片藍字；切分類捲軸不回頂端；調整多數對應／協調規則時只有下方表格數字變、中央畫布沒反應。
+- **為什麼會這樣（Root Cause）**：① 外層用 `min-h-screen` 沒鎖定視窗高度；② 全域 `* { padding: 0; margin: 0; }` 讓 `<input type="range">` 點擊高度過窄，加上面板沒設 `select-none`，拖曳被瀏覽器文字反白劫持；③ 中央預覽用了寫死的測試資料，沒把 `analyzeTakeExact`＋`computeVisualExact` 的計算結果餵進共用 `renderSubtitleFrame`。
+- **怎麼解決**：外層鎖定 `h-screen overflow-hidden`、右側設 `h-full overflow-y-auto select-none`、滑桿加 `h-6 touch-none`、切 `activeTab` 重置 `scrollTop = 0`，並將離線精確引擎輸出直接接入 `renderSubtitleFrame`（共用核心、零重寫）。
+- **驗證結果**：Playwright 真實滑鼠拖曳、滾輪與切換分類 E2E 通過 + 實機截圖確認。
+
+### 案例 M：文字持續浮動、官網每 4 秒淡出重播與網頁後台即時同步外掛（`fd84707` → `c582a1e` → `d826437`）
+- **現象**：設計組員反映文字變形後不該一直浮動抖動、官網首頁不該一直淡出重播，且希望在網頁後台拖滑桿直接改 YouTube 字幕（免手動匯出／匯入 JSON）。
+- **為什麼會這樣（Root Cause）**：
+  1. 渲染器把全域遞增時間 `T = now / 1000` 傳給所有特效與 `Math.sin(T)` 抖動；官網首頁又用了 `phaseTick % cycleSec` 強制循環。
+  2. 網頁後台只寫 `localStorage`，與外掛的 `chrome.storage.local` 各自獨立；若改用 `externally_connectable` 則每台未封裝電腦的 Extension ID 都不同；且初版白名單漏了 Vercel Preview 網址 `pulse-lab-station-*.vercel.app`。
+- **怎麼解決**：
+  1. 在 Shared Core 新增 `animation.playbackMode: 'hold' | 'continuous'`（預設 `'hold'`）：每個字依自己的 `bornAt` 播完一次變形後鎖定終點 `charT = holdDur`、歸零抖動，保留最終變形字形；官網首頁移除 `% cycleSec` 並在播完停止 `rAF`。
+  2. 新增白名單橋接腳本 `extension/adminBridge.js`（只注入正式站、Vercel Preview 與本機開發站），透過 `window.postMessage` ↔ `sanitizeConfig()` ↔ `chrome.storage.local` 達成三端（後台／Side Panel／YouTube）雙向即時同步，並以 `lastSyncedJson` 防止無限迴圈。
+- **驗證結果**：Playwright 真實瀏覽器 `canvas.toDataURL()` 隔 1.2 秒逐像素比對完全一致（`holdFrame2 === holdFrame1`），實機 Chrome 確認拖曳後台字距／高度即時移動 YouTube 字幕且不斷 ASR。
+
+### 案例 N：預覽文字後方預設出現灰色虛線（`07497d9`）
+- **現象**：字幕後方出現一條貫穿整句的灰色虛線，干擾視覺。
+- **為什麼會這樣（Root Cause）**：協調規則 `coh.curve`（顯示語調曲線）原本繼承 JSON 預設為 `true`。
+- **怎麼解決**：不改動組員原始 JSON，在 `src/shared/subtitleRules.ts` 將 `DEFAULT_COHERENCE.curve` 預設改 `false`（保留手動開啟，且完全不影響音高 `y` 造成的文字高低變化），再執行 `npm run sync:ext-core` 同步至外掛。
+- **驗證結果**：`npm run verify`（101/101 PASS）新增 `coh.curve` 預設隱藏＋手動開啟回歸測試。
