@@ -532,6 +532,7 @@
         dramaMode,
         config: activeConfig,
         fxCanvas,
+        anchorMode: 'fixed-left',
       });
       return;
     }
@@ -957,24 +958,52 @@
           config: activeConfig,
         });
         const now = performance.now();
-        for (let i = 0; i < Math.min(charStates.length, plan.length); i++) {
-          const p = plan[i];
-          const st = charStates[i];
-          const prev = i < seg.preservedPrefixLen ? prevStates[i] : null;
-          const keepBornAt = prev && prev.ch === st.ch && typeof prev.bornAt === 'number';
-          st.locked = Boolean(msg.frame.isFinal);
-          st.bornAt = keepBornAt ? prev.bornAt : now;
-          st.sizeMul = p.sizeMul;
-          st.sx = p.sx;
-          st.weight = p.weight;
-          st.yOff = p.yOff;
-          st.rot = p.rot;
-          st.alpha = p.alpha;
-          st.blur = p.blur;
-          st.fx = p.fx;
-          st.fxAmt = p.fxAmt;
-          if (p.fx === 'spiky') {
-            spikeTriggeredAtMs = now;
+        if (typeof Sync.mergeAsrCharStates === 'function') {
+          const merged = Sync.mergeAsrCharStates(
+            prevStates,
+            plan,
+            seg.preservedPrefixLen,
+            now,
+            Boolean(msg.frame.isFinal)
+          );
+          for (let i = 0; i < Math.min(charStates.length, merged.length); i++) {
+            const m = merged[i];
+            const st = charStates[i];
+            st.locked = m.locked;
+            st.bornAt = m.bornAt;
+            st.sizeMul = m.sizeMul;
+            st.sx = m.sx;
+            st.weight = m.weight;
+            st.yOff = m.yOff;
+            st.rot = m.rot;
+            st.alpha = m.alpha;
+            st.blur = m.blur;
+            st.fx = m.fx;
+            st.fxAmt = m.fxAmt;
+            if (m.fx === 'spiky' && (!prevStates[i] || prevStates[i].fx !== 'spiky')) {
+              spikeTriggeredAtMs = now;
+            }
+          }
+        } else {
+          for (let i = 0; i < Math.min(charStates.length, plan.length); i++) {
+            const p = plan[i];
+            const st = charStates[i];
+            const prev = i < seg.preservedPrefixLen ? prevStates[i] : null;
+            const keepBornAt = prev && prev.ch === st.ch && typeof prev.bornAt === 'number';
+            st.locked = Boolean(msg.frame.isFinal);
+            st.bornAt = keepBornAt ? prev.bornAt : now;
+            st.sizeMul = p.sizeMul;
+            st.sx = p.sx;
+            st.weight = p.weight;
+            st.yOff = p.yOff;
+            st.rot = p.rot;
+            st.alpha = p.alpha;
+            st.blur = p.blur;
+            st.fx = p.fx;
+            st.fxAmt = p.fxAmt;
+            if (p.fx === 'spiky') {
+              spikeTriggeredAtMs = now;
+            }
           }
         }
       }

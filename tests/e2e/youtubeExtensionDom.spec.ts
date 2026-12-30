@@ -508,4 +508,157 @@ test.describe('YouTube Extension Local DOM Fixture', () => {
     expect(canvasSnap2).toBe(canvasSnap1);
     expect(pageErrors).toEqual([]);
   });
+
+  test('in-sentence fixed-left layout & chunk-overlap dedup regression (simulated DOM fixture): existing chars do not shift left as sentence grows, chunk stutter collapses, real repeat preserved', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.addInitScript(() => {
+      const msgListeners: Array<(msg: unknown) => void> = [];
+      (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void }).__shysEmitRuntimeMsg = (
+        msg: unknown
+      ) => {
+        msgListeners.forEach((fn) => fn(msg));
+      };
+      (window as unknown as { chrome: unknown }).chrome = {
+        storage: {
+          local: {
+            get: (defaults: Record<string, unknown>, cb: (r: Record<string, unknown>) => void) =>
+              cb({ ...defaults, matsEnabled: true }),
+            set: () => {},
+          },
+          onChanged: { addListener: () => {} },
+        },
+        runtime: {
+          id: 'mock-ext-fixed-left-test',
+          onMessage: { addListener: (fn: (msg: unknown) => void) => msgListeners.push(fn) },
+          sendMessage: () => {},
+        },
+      };
+    });
+
+    await page.goto(FIXTURE_URL);
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/matsCaptionCore.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/subtitleConfig.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/subtitleRenderer.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/acousticSync.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/content.js') });
+    await page.waitForTimeout(800);
+
+    const readText = () =>
+      page.evaluate(() =>
+        Array.from(
+          document.getElementById('mats-yt-host')?.shadowRoot?.querySelectorAll('.ch') ?? []
+        )
+          .map((el) => el.textContent)
+          .join('')
+      );
+
+    const getCanvasLeftmostInkX = () =>
+      page.evaluate(() => {
+        const canvas = document
+          .getElementById('mats-yt-host')
+          ?.shadowRoot?.querySelector('.mats-canvas') as HTMLCanvasElement | null;
+        if (!canvas) return -1;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return -1;
+        const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        for (let x = 0; x < width; x++) {
+          for (let y = 0; y < height; y++) {
+            if (data[(y * width + x) * 4 + 3] > 20) return x;
+          }
+        }
+        return -1;
+      });
+
+    // 1. Start ASR, emit short phrase '我就說', measure leftmost rendered ink X on real Chromium canvas
+    await page.evaluate(() => {
+      document.querySelectorAll('.ytp-caption-segment').forEach((el) => el.remove());
+      const emit = (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void })
+        .__shysEmitRuntimeMsg;
+      const now = Date.now();
+      emit({
+        type: 'SHYS_ASR_STATUS',
+        status: { ok: true, code: 'CAPTURE_ACTIVE', streamStartEpochMs: now - 500 },
+      });
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        frame: {
+          mode: 'asr',
+          engine: 'deepgram',
+          text: '我就說',
+          isFinal: false,
+          receivedAtMs: now,
+          words: [],
+        },
+      });
+    });
+    await page.waitForTimeout(260);
+    expect(await readText()).toBe('我就說');
+    const leftXShort = await getCanvasLeftmostInkX();
+    expect(leftXShort).toBeGreaterThan(0);
+
+    // 2. Grow same sentence to '我就說你媽在武漢' -> leftmost ink X MUST stay anchored (<= 2px tolerance, NOT shift left by 100px!)
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void })
+        .__shysEmitRuntimeMsg;
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        frame: {
+          mode: 'asr',
+          engine: 'deepgram',
+          text: '我就說你媽在武漢',
+          isFinal: false,
+          receivedAtMs: Date.now(),
+          words: [],
+        },
+      });
+    });
+    await page.waitForTimeout(260);
+    expect(await readText()).toBe('我就說你媽在武漢');
+    const leftXGrown = await getCanvasLeftmostInkX();
+    expect(Math.abs(leftXGrown - leftXShort)).toBeLessThanOrEqual(2);
+
+    // 3. Chunk-boundary stutter '我 我就說你媽' collapses to '我就說你媽', while real spoken repeat '那個抱抱抱' is preserved
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void })
+        .__shysEmitRuntimeMsg;
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        frame: {
+          mode: 'asr',
+          engine: 'deepgram',
+          text: '我 我就說你媽',
+          isFinal: true,
+          speechFinal: true,
+          receivedAtMs: Date.now(),
+          words: [],
+        },
+      });
+    });
+    await page.waitForTimeout(120);
+    expect(await readText()).toBe('我就說你媽');
+
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void })
+        .__shysEmitRuntimeMsg;
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        frame: {
+          mode: 'asr',
+          engine: 'deepgram',
+          text: '那個抱抱抱',
+          isFinal: true,
+          speechFinal: true,
+          receivedAtMs: Date.now(),
+          words: [],
+        },
+      });
+    });
+    await page.waitForTimeout(120);
+    expect(await readText()).toBe('那個抱抱抱');
+    expect(pageErrors).toEqual([]);
+  });
 });

@@ -21,7 +21,7 @@
     const chromeApi = deps.chromeApi;
     const configMod = deps.configMod;
     const configKey = configMod?.STORAGE_KEYS?.activeConfig || 'shysSubtitleConfig';
-    const version = chromeApi?.runtime?.getManifest?.()?.version || '1.3.2';
+    const version = chromeApi?.runtime?.getManifest?.()?.version || '1.3.3';
 
     let lastSyncedJson = '';
 

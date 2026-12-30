@@ -1642,7 +1642,9 @@ var ShysSubtitleRenderer = (function(exports) {
 		});
 		const totalW = items.reduce((acc, it) => acc + it.ml + it.w, 0);
 		const fitScale = totalW > maxLineW ? maxLineW / totalW : 1;
-		let curX = (W - totalW * fitScale) / 2;
+		const renderedW = totalW * fitScale;
+		const refFixedW = Math.min(maxLineW, (baseSize + Math.max(0, letterGap)) * 10);
+		let curX = params.anchorMode === "fixed-left" && totalW <= maxLineW ? Math.max((W - maxLineW) / 2, (W - refFixedW) / 2) : (W - renderedW) / 2;
 		const baseY = H * shysClamp(.68 - (cfg.typography.lineHeight - 1.25) * .08, .48, .78);
 		const maxDrawSz = items.reduce((m, it) => Math.max(m, Math.max(16, it.sz * fitScale)), 16);
 		const T = now / 1e3 * speedMul;

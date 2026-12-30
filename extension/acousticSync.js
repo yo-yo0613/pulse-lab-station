@@ -116,6 +116,52 @@
   }
 
   /**
+   * 去除 ASR chunk 交界重疊造成的重複字（如時間戳重疊的同字、或 "我 我就說" 的空白前綴口吃），
+   * 同時嚴格保留講者真正說出的重複詞（如時間戳不重疊的 "不要不要"、"那個抱抱抱"）。
+   */
+  function deduplicateChunkOverlap(text, words) {
+    let safeText = typeof text === 'string' ? text.trim() : '';
+    let safeWords = Array.isArray(words)
+      ? words.filter((w) => w && typeof w.word === 'string' && w.word.trim())
+      : [];
+
+    if (safeWords.length >= 2) {
+      const deduped = [safeWords[0]];
+      let removedOverlap = false;
+      for (let i = 1; i < safeWords.length; i++) {
+        const prev = deduped[deduped.length - 1];
+        const curr = safeWords[i];
+        const sameToken = prev.word.trim() === curr.word.trim();
+        const hasTiming =
+          typeof prev.end === 'number' &&
+          typeof curr.start === 'number' &&
+          Number.isFinite(prev.end) &&
+          Number.isFinite(curr.start);
+        // 僅在時間戳實際重疊（物理上不可能是講者分兩次唸出）時才視為 chunk 拼接重複
+        if (sameToken && hasTiming && curr.start < prev.end - 0.02) {
+          removedOverlap = true;
+          continue;
+        }
+        deduped.push(curr);
+      }
+      if (removedOverlap) {
+        safeWords = deduped;
+        safeText = joinWordTokens(safeWords);
+      }
+    }
+
+    // 處理無時間戳或純文字 chunk 交界空白口吃（例如 "我 我就說你媽" -> "我就說你媽"）
+    if (safeWords.length === 0 && safeText) {
+      const match = /^([\u4e00-\u9fffA-Za-z0-9]{1,2})\s+(.+)$/.exec(safeText);
+      if (match && match[2].startsWith(match[1])) {
+        safeText = match[2].trim();
+      }
+    }
+
+    return { text: safeText, words: safeWords };
+  }
+
+  /**
    * 依「詞間停頓 >= segThSec」與標點切出當前獨立語句，並回傳對齊後的 words 子陣列，
    * 避免前句（如「2009年」）與下一句（「北科發生了巨大的變化」）黏在一起。
    */
@@ -127,12 +173,11 @@
         ? clamp(options.segThSec, 0.08, 2.0)
         : 0.25;
 
-    const safeWords = Array.isArray(words)
-      ? words.filter((w) => w && typeof w.word === 'string' && w.word.trim())
-      : [];
+    const deduped = deduplicateChunkOverlap(text, words);
+    const safeWords = deduped.words;
 
     let activeWords = safeWords;
-    let sourceText = typeof text === 'string' ? text.trim() : '';
+    let sourceText = deduped.text;
 
     if (safeWords.length >= 2) {
       let splitIdx = 0;
@@ -384,9 +429,19 @@
         : Date.now();
 
     const chars = Array.from(clippedText);
+    const streamEpochMs =
+      typeof options?.streamStartEpochMs === 'number' && Number.isFinite(options.streamStartEpochMs)
+        ? options.streamStartEpochMs
+        : null;
+    const currentElapsedSec =
+      streamEpochMs !== null ? (nowMs - streamEpochMs + audioOffsetMs) / 1000 : null;
+    const neutralStats = { peakRms: baseAvg, avgRms: baseAvg, peakHighFreq: 0, sampleCount: 0 };
 
-    // 階段一：Interim 暫定字幕 — 保持平穩清晰，不觸發跳動或尖刺
-    if (!frame.isFinal) {
+    const words = extracted.words;
+    const hasWordTimestamps = words.length > 0;
+
+    // 階段一：Interim 暫定字幕 — 若缺少可靠詞級時間戳或基準 epoch，維持完全平靜（絕不做假同步）
+    if (!frame.isFinal && (!hasWordTimestamps || streamEpochMs === null || !ringBuffer)) {
       return chars.map((ch, idx) => ({
         ch,
         idx,
@@ -402,19 +457,8 @@
       }));
     }
 
-    // 階段二：Final 確認字幕 — 依詞級時間戳回查聲學峰值
-    const streamEpochMs =
-      typeof options?.streamStartEpochMs === 'number' && Number.isFinite(options.streamStartEpochMs)
-        ? options.streamStartEpochMs
-        : null;
-    const currentElapsedSec =
-      streamEpochMs !== null ? (nowMs - streamEpochMs + audioOffsetMs) / 1000 : null;
-    const neutralStats = { peakRms: baseAvg, avgRms: baseAvg, peakHighFreq: 0, sampleCount: 0 };
-
-    // 將對齊後的 words 時間區間對應到每個字元索引；缺少樣本或尚未念到的字維持平靜，絕不誤套當下音量
+    // 階段二：依詞級時間戳回查聲學峰值（Interim 僅針對已說完且有實測樣本的詞即時鎖定；未來詞維持平靜）
     const charMetrics = new Array(chars.length).fill(null);
-    const words = extracted.words;
-    const hasWordTimestamps = words.length > 0;
 
     if (hasWordTimestamps && ringBuffer) {
       let cursor = 0;
@@ -431,7 +475,10 @@
           Number.isFinite(w.start) &&
           Number.isFinite(w.end);
         const isFuture =
-          hasValidTiming && currentElapsedSec !== null && w.start > currentElapsedSec + 0.08;
+          hasValidTiming &&
+          currentElapsedSec !== null &&
+          (w.start > currentElapsedSec + 0.08 ||
+            (!frame.isFinal && w.end > currentElapsedSec + 0.08));
 
         let stats = neutralStats;
         if (hasValidTiming && !isFuture) {
@@ -587,12 +634,55 @@
     });
   }
 
+  /**
+   * 合併新舊 ASR 字元狀態（Hold 規格守護）：
+   * - 同句前綴中已經 locked（已定格變形或已確認）的字元，嚴格保留其 fx/sizeMul/weight/bornAt，
+   *   絕不被後續 interim/final 更新洗回普通字或重播淡入。
+   */
+  function mergeAsrCharStates(prevStates, nextPlan, preservedPrefixLen, nowMs, isFinalFrame) {
+    const prevList = Array.isArray(prevStates) ? prevStates : [];
+    const planList = Array.isArray(nextPlan) ? nextPlan : [];
+    const prefixLimit =
+      typeof preservedPrefixLen === 'number' && Number.isFinite(preservedPrefixLen)
+        ? Math.max(0, Math.floor(preservedPrefixLen))
+        : 0;
+    const ts = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+
+    return planList.map((p, i) => {
+      const prev = i < prefixLimit ? prevList[i] : null;
+      if (prev && prev.ch === p.ch && prev.locked) {
+        return {
+          ...prev,
+          idx: i,
+        };
+      }
+      const keepBornAt = prev && prev.ch === p.ch && typeof prev.bornAt === 'number';
+      const shouldLock = Boolean(isFinalFrame || (p.fx && p.fx !== 'none'));
+      return {
+        ch: p.ch,
+        idx: i,
+        locked: shouldLock,
+        bornAt: keepBornAt ? prev.bornAt : ts,
+        sizeMul: p.sizeMul,
+        sx: p.sx,
+        weight: p.weight,
+        yOff: p.yOff,
+        rot: p.rot,
+        alpha: p.alpha,
+        blur: p.blur,
+        fx: p.fx,
+        fxAmt: p.fxAmt,
+      };
+    });
+  }
+
   const api = {
     extractLatestPhrase,
     extractCurrentUtterance,
     createAsrPhraseSegmenter,
     createAcousticRingBuffer,
     buildAsrCharPlan,
+    mergeAsrCharStates,
   };
 
   globalScope.ShysAcousticSync = api;
