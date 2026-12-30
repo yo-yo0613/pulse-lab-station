@@ -184,6 +184,13 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
       audio.setMicGainMultiplier(gain);
       setFaderSmooth(Math.round(Math.max(0, Math.min(100, ((gain - 1) / 11) * 100))));
     },
+    onNavCommand: (cmd) => {
+      if (cmd === 'PREV') {
+        setSelectedEffectIdx((i) => (i - 1 + SHOWCASE_EFFECTS.length) % SHOWCASE_EFFECTS.length);
+      } else if (cmd === 'NEXT') {
+        setSelectedEffectIdx((i) => (i + 1) % SHOWCASE_EFFECTS.length);
+      }
+    },
   });
 
   // MIDI 推桿雙向連動 P5 垂直推桿

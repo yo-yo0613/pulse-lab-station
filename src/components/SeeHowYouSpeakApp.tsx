@@ -1571,13 +1571,21 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
     onCommand: handleWebcamGestureCommand,
   });
 
-  // 8c. KORG nanoKONTROL2 實體按鍵導覽（倒數鎖定；RECORD 中按 STOP 優先完成錄音進看效果）
+  // 8c. KORG nanoKONTROL2 實體按鍵導覽（倒數鎖定；Rewind/FF 翻卡、Play 校正／播範本、Record 開始／停止錄音）
   const handleMidiNavCommand = useCallback(
     (cmd: MidiNavCommand) => {
       if (speakState === 'RECORDING' && studioStep === 'COUNTDOWN') return;
       resetResultCountdown();
       const label =
-        cmd === 'PREV' ? 'MIDI 導覽：上一張' : cmd === 'NEXT' ? 'MIDI 導覽：確認' : 'MIDI 導覽：返回';
+        cmd === 'PREV'
+          ? 'MIDI：上一張／上一頁'
+          : cmd === 'NEXT'
+            ? 'MIDI：下一張／下一頁'
+            : cmd === 'CALIBRATE'
+              ? 'MIDI：校正／播放範本'
+              : cmd === 'RECORD'
+                ? 'MIDI：錄音控制'
+                : 'MIDI：返回';
       setMidiNavToast(label);
       window.setTimeout(() => setMidiNavToast(''), 1400);
 
@@ -1587,13 +1595,27 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
       }
       if (cmd === 'NEXT') {
         if (speakState === 'PROMPT_VIDEO') {
-          if (activeRailItem?.kind === 'tag') {
-            moveRailTo(railIndex + 1);
-          } else {
-            handleOmniAction('NEXT_STEP', 'midi');
-          }
+          moveRailTo(railIndex + 1);
         } else {
           handleOmniAction('NEXT_STEP', 'midi');
+        }
+        return;
+      }
+      if (cmd === 'CALIBRATE') {
+        if (speakState === 'RECORDING' && studioStep === 'WATCH') {
+          syncStudioVideoPlayback(0, true, false);
+        } else if (speakState === 'RECORDING' && studioStep === 'REVIEW') {
+          playReviewDubbing();
+        } else {
+          calibrateNoiseFloor();
+        }
+        return;
+      }
+      if (cmd === 'RECORD') {
+        if (speakState === 'RECORDING' && studioStep === 'RECORD' && isActivelyRecording) {
+          stopStudioRecordingToReview();
+        } else {
+          handleOmniAction('START_RECORDING', 'midi');
         }
         return;
       }
@@ -1611,13 +1633,15 @@ export const SeeHowYouSpeakApp: React.FC<SeeHowYouSpeakAppProps> = ({ onSwitchMo
       speakState,
       studioStep,
       isActivelyRecording,
-      activeRailItem,
       railIndex,
       moveRailTo,
       resetResultCountdown,
       handleOmniAction,
       stopStudioRecordingToReview,
       handleRestart,
+      syncStudioVideoPlayback,
+      playReviewDubbing,
+      calibrateNoiseFloor,
     ]
   );
   midiNavHandlerRef.current = handleMidiNavCommand;

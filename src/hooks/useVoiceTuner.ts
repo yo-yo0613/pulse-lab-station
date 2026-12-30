@@ -38,51 +38,125 @@ export interface MidiCcMap {
   echoAmount: number | null;
 }
 
-export type MidiNavCommand = 'PREV' | 'NEXT' | 'BACK';
+export type MidiNavCommand = 'PREV' | 'NEXT' | 'BACK' | 'CALIBRATE' | 'RECORD';
 
-const DEFAULT_NAV_PREV_CCS = new Set([43, 58]); // ◀◀ / TRACK ◀
-const DEFAULT_NAV_NEXT_CCS = new Set([44, 45, 59]); // ▶▶ / ● REC / TRACK ▶
+export const DEFAULT_MIC_GAIN_RESET = 2.8;
+export const MIDI_SCROLL_KNOB_CC = 23; // KORG nanoKONTROL2 最右上第 8 軌旋鈕
+export const MIDI_SCROLL_DEADZONE_MIN = 58;
+export const MIDI_SCROLL_DEADZONE_MAX = 69;
+
+const DEFAULT_NAV_PREV_CCS = new Set([43, 58]); // ◀◀ Rewind / TRACK ◀
+const DEFAULT_NAV_NEXT_CCS = new Set([44, 59]); // ▶▶ Fast Forward / TRACK ▶
 const DEFAULT_NAV_BACK_CCS = new Set([42, 46]); // ■ STOP / CYCLE
-// KORG nanoKONTROL2 預設推桿 (CC 0,1,2,7) 與旋鈕 (CC 16,17,18,23) 優先對應
-const DEFAULT_PITCH_CCS = new Set([0, 16, 21, 74]);
-const DEFAULT_SPEED_CCS = new Set([1, 17, 22, 71]);
-const DEFAULT_ECHO_CCS = new Set([2, 18, 91]);
-const DEFAULT_MIC_GAIN_CCS = new Set([7, 23]);
+const DEFAULT_CALIBRATE_CCS = new Set([41]); // ▶ PLAY（執行校正／播放範本）
+const DEFAULT_RECORD_CCS = new Set([45]); // ● REC（開始／停止錄音）
+// KORG nanoKONTROL2 第 5~8 組推桿 (CC 4,5,6,7) 主控聲音參數，保留既有 1~3 組相容
+const DEFAULT_PITCH_CCS = new Set([4, 0, 16, 21, 74]);
+const DEFAULT_SPEED_CCS = new Set([5, 1, 17, 22]);
+const DEFAULT_ECHO_CCS = new Set([6, 2, 18, 91]);
+const DEFAULT_MIC_GAIN_CCS = new Set([7]);
+// 第 5~8 組 R 鍵（單項重設回預設值）與 S/M 鍵（保留防誤觸攔截）
+const DEFAULT_RESET_PARAM_CCS: Readonly<Record<number, TuneParamKey | 'micGain'>> = Object.freeze({
+  68: 'pitchSemitones',
+  69: 'speedRate',
+  70: 'echoAmount',
+  71: 'micGain',
+});
+const DEFAULT_GUARDED_SM_CCS = new Set([36, 37, 38, 39, 52, 53, 54, 55]);
+const LEGACY_RESERVED_MIGRATION_CCS = new Set([
+  41,
+  45,
+  MIDI_SCROLL_KNOB_CC,
+  36,
+  37,
+  38,
+  39,
+  52,
+  53,
+  54,
+  55,
+  68,
+  69,
+  70,
+  71,
+]);
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
 /**
+ * 搖桿式旋鈕捲動速度計算（中間 58~69 死區停止，往左負值上捲、往右正值下捲）
+ */
+export function computeMidiScrollVelocity(rawVal: number): number {
+  if (!Number.isFinite(rawVal)) return 0;
+  const v = clamp(rawVal, 0, 127);
+  if (v >= MIDI_SCROLL_DEADZONE_MIN && v <= MIDI_SCROLL_DEADZONE_MAX) return 0;
+  const maxPxPerFrame = 18;
+  if (v < MIDI_SCROLL_DEADZONE_MIN) {
+    const norm = (MIDI_SCROLL_DEADZONE_MIN - v) / MIDI_SCROLL_DEADZONE_MIN;
+    return -Math.max(1, Math.round(norm * norm * maxPxPerFrame * 10) / 10);
+  }
+  const norm = (v - MIDI_SCROLL_DEADZONE_MAX) / (127 - MIDI_SCROLL_DEADZONE_MAX);
+  return Math.max(1, Math.round(norm * norm * maxPxPerFrame * 10) / 10);
+}
+
+/**
+ * 嚴格限制捲動目標於 [0, maxScrollTop]，防止上溢或超過頁面底部
+ */
+export function applyClampedScrollDelta(
+  currentTop: number,
+  deltaPx: number,
+  maxScrollTop: number
+): number {
+  const safeMax = Math.max(0, Number.isFinite(maxScrollTop) ? maxScrollTop : 0);
+  const safeCurrent = Number.isFinite(currentTop) ? currentTop : 0;
+  const safeDelta = Number.isFinite(deltaPx) ? deltaPx : 0;
+  return clamp(safeCurrent + safeDelta, 0, safeMax);
+}
+
+/**
  * 雙支援調音變聲 Hook：
  * 1. Web Audio API 即時變調（detune）、變速（playbackRate）與空間回音（Delay + Lowpass）
- * 2. Web MIDI API 旋鈕雙向連動（支援常見 CC 預設映射 + 自動學習前 3 顆旋鈕 + 指定學習）
+ * 2. Web MIDI API 旋鈕雙向連動（支援 nanoKONTROL2 5~8 軌調音、傳輸控制、旋鈕捲動與手動學習）
  */
 export function useVoiceTuner(options?: {
   onMicGainChange?: (gain: number) => void;
   onNavCommand?: (cmd: MidiNavCommand) => void;
+  onScrollDelta?: (deltaPx: number) => void;
 }) {
   const [voiceTune, setVoiceTune] = useState<VoiceTuneParams>(DEFAULT_VOICE_TUNE);
   const onMicGainChangeRef = useRef(options?.onMicGainChange);
   onMicGainChangeRef.current = options?.onMicGainChange;
   const onNavCommandRef = useRef(options?.onNavCommand);
   onNavCommandRef.current = options?.onNavCommand;
+  const onScrollDeltaRef = useRef(options?.onScrollDelta);
+  onScrollDeltaRef.current = options?.onScrollDelta;
   const lastNavAtRef = useRef<number>(0);
+  const scrollVelocityRef = useRef<number>(0);
+  const scrollRafRef = useRef<number | null>(null);
   const [midiStatus, setMidiStatus] = useState<MidiStatus>('idle');
   const [midiDeviceName, setMidiDeviceName] = useState<string>('');
   const [lastMidiCc, setLastMidiCc] = useState<{ cc: number; value: number } | null>(null);
   const [learningParam, setLearningParam] = useState<TuneParamKey | null>(null);
-const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
+  const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
 
   const [ccMap, setCcMap] = useState<MidiCcMap>(() => {
     try {
-      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(MIDI_CC_STORAGE_KEY) : null;
+      const raw =
+        typeof localStorage !== 'undefined' ? localStorage.getItem(MIDI_CC_STORAGE_KEY) : null;
       if (raw) {
-        const parsed = JSON.parse(raw) as Partial<MidiCcMap>;
+        const parsed = JSON.parse(raw) as Partial<MidiCcMap> & { version?: number };
+        const isLegacyV1 = parsed.version !== 2;
+        const sanitizeLearnedCc = (val: unknown): number | null => {
+          if (typeof val !== 'number' || !Number.isFinite(val)) return null;
+          if (isLegacyV1 && LEGACY_RESERVED_MIGRATION_CCS.has(val)) return null;
+          return val;
+        };
         return {
-          pitchSemitones: typeof parsed.pitchSemitones === 'number' ? parsed.pitchSemitones : null,
-          speedRate: typeof parsed.speedRate === 'number' ? parsed.speedRate : null,
-          echoAmount: typeof parsed.echoAmount === 'number' ? parsed.echoAmount : null,
+          pitchSemitones: sanitizeLearnedCc(parsed.pitchSemitones),
+          speedRate: sanitizeLearnedCc(parsed.speedRate),
+          echoAmount: sanitizeLearnedCc(parsed.echoAmount),
         };
       }
     } catch {
@@ -98,7 +172,7 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
   useEffect(() => {
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(MIDI_CC_STORAGE_KEY, JSON.stringify(ccMap));
+        localStorage.setItem(MIDI_CC_STORAGE_KEY, JSON.stringify({ version: 2, ...ccMap }));
       }
     } catch {
       // ignore storage errors
@@ -319,6 +393,38 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
 
     let midiAccess: MIDIAccess | null = null;
     let isDisposed = false;
+    const boundInputs = new Set<MIDIInput>();
+
+    const stopScrollLoop = () => {
+      scrollVelocityRef.current = 0;
+      if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+
+    const ensureScrollLoop = () => {
+      if (scrollRafRef.current !== null || typeof requestAnimationFrame !== 'function') return;
+      const step = () => {
+        scrollRafRef.current = null;
+        if (isDisposed || scrollVelocityRef.current === 0) return;
+        const delta = scrollVelocityRef.current;
+        if (onScrollDeltaRef.current) {
+          onScrollDeltaRef.current(delta);
+        } else if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+          const maxTop = Math.max(
+            0,
+            (document.documentElement?.scrollHeight || 0) - window.innerHeight
+          );
+          const nextTop = applyClampedScrollDelta(window.scrollY || 0, delta, maxTop);
+          window.scrollTo?.({ top: nextTop, behavior: 'auto' });
+        }
+        if (!isDisposed && scrollVelocityRef.current !== 0) {
+          scrollRafRef.current = requestAnimationFrame(step);
+        }
+      };
+      scrollRafRef.current = requestAnimationFrame(step);
+    };
 
     const applyCcToParam = (param: TuneParamKey, norm01: number) => {
       setVoiceTune((prev) => {
@@ -374,12 +480,26 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
         return;
       }
 
-      // 2b. 導覽按鍵偵測（CC 互斥：已綁定給滑桿的 CC 絕對不觸發導覽；預設導覽按鍵放開 value=0 也必須攔截，避免被誤自動綁定為滑桿）
-      const isDefaultNavCc =
+      // 2a. 最右上第 8 軌旋鈕（CC 23）：搖桿式網頁上下捲動（58~69 死區停止）
+      if (cc === MIDI_SCROLL_KNOB_CC) {
+        const vel = computeMidiScrollVelocity(rawVal);
+        scrollVelocityRef.current = vel;
+        if (vel === 0) {
+          stopScrollLoop();
+        } else {
+          ensureScrollLoop();
+        }
+        return;
+      }
+
+      // 2b. 傳輸／導覽按鍵偵測（放開 value=0 一律攔截，絕不重複觸發或掉進自動學習）
+      const isTransportCc =
         DEFAULT_NAV_PREV_CCS.has(cc) ||
         DEFAULT_NAV_NEXT_CCS.has(cc) ||
-        DEFAULT_NAV_BACK_CCS.has(cc);
-      if (isDefaultNavCc) {
+        DEFAULT_NAV_BACK_CCS.has(cc) ||
+        DEFAULT_CALIBRATE_CCS.has(cc) ||
+        DEFAULT_RECORD_CCS.has(cc);
+      if (isTransportCc) {
         if (rawVal >= 64) {
           const nowMs = performance.now();
           if (nowMs - lastNavAtRef.current > 500) {
@@ -392,9 +512,34 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
             } else if (DEFAULT_NAV_BACK_CCS.has(cc)) {
               lastNavAtRef.current = nowMs;
               onNavCommandRef.current?.('BACK');
+            } else if (DEFAULT_CALIBRATE_CCS.has(cc)) {
+              lastNavAtRef.current = nowMs;
+              onNavCommandRef.current?.('CALIBRATE');
+            } else if (DEFAULT_RECORD_CCS.has(cc)) {
+              lastNavAtRef.current = nowMs;
+              onNavCommandRef.current?.('RECORD');
             }
           }
         }
+        return;
+      }
+
+      // 2c. 第 5~8 組 R 鍵（單項重設回預設值）與 S/M 鍵（保留防誤觸攔截）
+      const resetTarget = DEFAULT_RESET_PARAM_CCS[cc];
+      if (resetTarget) {
+        if (rawVal >= 64) {
+          if (resetTarget === 'micGain') {
+            onMicGainChangeRef.current?.(DEFAULT_MIC_GAIN_RESET);
+          } else {
+            setVoiceTune((prev) => ({
+              ...prev,
+              [resetTarget]: DEFAULT_VOICE_TUNE[resetTarget],
+            }));
+          }
+        }
+        return;
+      }
+      if (DEFAULT_GUARDED_SM_CCS.has(cc)) {
         return;
       }
 
@@ -437,14 +582,24 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
     };
 
     const syncInputs = (access: MIDIAccess) => {
-      const inputs = Array.from(access.inputs.values());
-      if (inputs.length > 0) {
+      const currentInputs = Array.from(access.inputs.values());
+      const currentSet = new Set(currentInputs);
+      boundInputs.forEach((oldInput) => {
+        if (!currentSet.has(oldInput)) {
+          oldInput.onmidimessage = null;
+          boundInputs.delete(oldInput);
+        }
+      });
+
+      if (currentInputs.length > 0) {
         setMidiStatus('connected');
-        setMidiDeviceName(inputs[0].name || 'MIDI 控制器');
-        inputs.forEach((input) => {
+        setMidiDeviceName(currentInputs[0].name || 'MIDI 控制器');
+        currentInputs.forEach((input) => {
           input.onmidimessage = handleMidiMessage;
+          boundInputs.add(input);
         });
       } else {
+        stopScrollLoop();
         setMidiStatus('idle');
         setMidiDeviceName('');
       }
@@ -466,6 +621,11 @@ const MIDI_CC_STORAGE_KEY = 'shys_midi_cc_map_v1';
 
     return () => {
       isDisposed = true;
+      stopScrollLoop();
+      boundInputs.forEach((input) => {
+        input.onmidimessage = null;
+      });
+      boundInputs.clear();
       if (midiAccess) {
         midiAccess.onstatechange = null;
         Array.from(midiAccess.inputs.values()).forEach((input) => {
