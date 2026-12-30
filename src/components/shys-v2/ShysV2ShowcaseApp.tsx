@@ -9,6 +9,10 @@ import {
 } from '../../core/shysParamsEngine';
 import { useAudioAnalyzer } from '../../hooks/useAudioAnalyzer';
 import { useVoiceTuner } from '../../hooks/useVoiceTuner';
+import {
+  sanitizeConfig,
+  type AnimationPlaybackMode,
+} from '../../shared/subtitleConfig';
 import { DotMatrixWave } from './DotMatrixWave';
 import { ShysSpecPreviewStage } from './ShysSpecPreviewStage';
 
@@ -161,6 +165,14 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
   const [micEnabled, setMicEnabled] = useState(false);
   const [phaseTick, setPhaseTick] = useState(0);
   const [replayEpoch, setReplayEpoch] = useState(0);
+  const [playbackMode, setPlaybackMode] = useState<AnimationPlaybackMode>(() => {
+    try {
+      const raw = window.localStorage.getItem('shys_web_admin_active_config_v1');
+      return sanitizeConfig(raw ? JSON.parse(raw) : null).animation.playbackMode;
+    } catch {
+      return 'hold';
+    }
+  });
 
   const rafRef = useRef<number | null>(null);
   const audio = useAudioAnalyzer();
@@ -182,15 +194,24 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
     setFaderIntensity(Math.round(tuner.voiceTune.echoAmount * 100));
   }, [tuner.midiStatus, tuner.voiceTune]);
 
-  // 逐字播放動畫相位驅動（確保預設展示與點擊情緒／播放鍵時都會實際逐字跑動）
+  // 逐字播放動畫相位驅動：
+  // - hold（預設）：播完一次逐字變形後停在最終定格相位，停止 RAF 循環，不再自動淡出重播或持續浮動
+  // - continuous：保留原有循環動態展示
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const start = performance.now();
     let lastEmit = start;
+    const holdEndSec = 3.2;
     const tick = (now: number) => {
+      const elapsedSec = (now - start) / 1000;
+      if (playbackMode === 'hold' && elapsedSec >= holdEndSec) {
+        setPhaseTick(holdEndSec);
+        rafRef.current = null;
+        return;
+      }
       if (now - lastEmit >= 75) {
         lastEmit = now;
-        setPhaseTick((now - start) / 1000);
+        setPhaseTick(elapsedSec);
       }
       rafRef.current = requestAnimationFrame(tick);
     };
@@ -198,7 +219,7 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
-  }, [replayEpoch]);
+  }, [replayEpoch, playbackMode]);
 
   const handleToggleMic = async () => {
     if (micEnabled) {
@@ -283,8 +304,9 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
   ) => {
     const total = Math.max(1, styles.length);
     const cycleSec = total * stepSec + holdSec + 0.28;
-    const t = phaseTick % cycleSec;
-    const isResetting = t > total * stepSec + holdSec;
+    const isHold = playbackMode === 'hold';
+    const t = isHold ? phaseTick : phaseTick % cycleSec;
+    const isResetting = !isHold && t > total * stepSec + holdSec;
 
     return styles.map((s, idx) => {
       const charStart = idx * stepSec;
@@ -297,6 +319,7 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
       return (
         <span
           key={`${idx}-${s.char}`}
+          data-testid={darkBg ? `hero-char-${idx}` : undefined}
           className="inline-block transition-[transform,opacity] duration-150"
           style={{
             fontSize: `${s.fontSizePx}px`,
@@ -485,7 +508,16 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
             data-testid="landing-start-btn"
             aria-label="切換動態情緒字幕"
             aria-pressed={heroDynamicOn}
-            onClick={() => setHeroDynamicOn((v) => !v)}
+            onClick={() => {
+              setHeroDynamicOn((v) => {
+                const next = !v;
+                if (next) {
+                  setPhaseTick(0);
+                  setReplayEpoch((n) => n + 1);
+                }
+                return next;
+              });
+            }}
             className={`relative w-32 h-16 rounded-full border-2 border-white/80 p-1.5 transition-colors duration-300 ${
               heroDynamicOn ? 'bg-black' : 'bg-white/25'
             }`}
@@ -496,6 +528,31 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
               }`}
             />
           </button>
+          <div className="flex items-center gap-2 flex-wrap justify-center">
+            <button
+              type="button"
+              data-testid="hero-playback-toggle"
+              onClick={() => {
+                setPlaybackMode((m) => (m === 'hold' ? 'continuous' : 'hold'));
+                setPhaseTick(0);
+                setReplayEpoch((n) => n + 1);
+              }}
+              className="rounded-full border border-white/25 bg-white/10 px-3 py-1 text-[11px] text-white/85 hover:bg-white/20 cursor-pointer"
+            >
+              {playbackMode === 'hold' ? '模式：變形後定格' : '模式：持續動態'}
+            </button>
+            <button
+              type="button"
+              data-testid="hero-replay-btn"
+              onClick={() => {
+                setPhaseTick(0);
+                setReplayEpoch((n) => n + 1);
+              }}
+              className="rounded-full border border-white/25 bg-white/10 px-3 py-1 text-[11px] text-white/85 hover:bg-white/20 cursor-pointer"
+            >
+              ↺ 重播變形
+            </button>
+          </div>
           <p className="text-xs text-white/60 tracking-wider">
             點擊開關對比「一般字幕」與「聲音驅動動態字幕」
           </p>
@@ -525,7 +582,7 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
           <h2 className="text-2xl sm:text-3xl font-black mb-6">效果展示</h2>
 
           <div className="mb-12">
-            <ShysSpecPreviewStage />
+            <ShysSpecPreviewStage playbackMode={playbackMode} />
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
@@ -612,7 +669,7 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
           </div>
 
           {/* 上方黑底動態展示區：直接採用組長原版純白 Canvas 2D 斷句爆裂引擎（無毛毛蟲蠕動） */}
-          <ShysSpecPreviewStage />
+          <ShysSpecPreviewStage playbackMode={playbackMode} />
 
           {/* 下方灰底控制面板 */}
           <div className="mt-6 rounded-2xl bg-[#9B9B9B]/90 p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center shadow-sm">

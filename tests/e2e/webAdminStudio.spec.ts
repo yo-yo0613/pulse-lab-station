@@ -115,4 +115,34 @@ test.describe('Web Admin Studio Interactive QA (?mode=admin)', () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('homepage hero showcase plays one-shot morph and holds frozen without fading out or looping', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+
+    await expect(page.getByTestId('hero-playback-toggle')).toContainText('變形後定格');
+    const lastChar = page.getByTestId('hero-char-15');
+    await expect(lastChar).toBeVisible();
+
+    // Wait for one-shot sequence to complete (3.2s holdEndSec), then verify styles stay 100% frozen with no fade-out/restart
+    await page.waitForTimeout(3500);
+    const snap1 = await lastChar.evaluate((el) => {
+      const cs = window.getComputedStyle(el);
+      return { transform: cs.transform, opacity: cs.opacity, fontSize: cs.fontSize };
+    });
+    expect(Number(snap1.opacity)).toBeGreaterThan(0.5);
+
+    await page.waitForTimeout(1500);
+    const snap2 = await lastChar.evaluate((el) => {
+      const cs = window.getComputedStyle(el);
+      return { transform: cs.transform, opacity: cs.opacity, fontSize: cs.fontSize };
+    });
+    expect(snap2).toEqual(snap1);
+    expect(pageErrors).toEqual([]);
+  });
 });

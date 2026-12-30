@@ -119,7 +119,15 @@ export const SHYS_SPEC_PRESETS: ExactTakeDef[] = [
 const RULES = rawPlan.rules as ShysExactRule[];
 const COH = rawPlan.coh as ShysExactCoherence;
 
-export const ShysSpecPreviewStage: React.FC = () => {
+import type { AnimationPlaybackMode } from '../../shared/subtitleConfig';
+
+interface ShysSpecPreviewStageProps {
+  playbackMode?: AnimationPlaybackMode;
+}
+
+export const ShysSpecPreviewStage: React.FC<ShysSpecPreviewStageProps> = ({
+  playbackMode = 'hold',
+}) => {
   const [presetId, setPresetId] = useState<string>('loud');
   const [timeSec, setTimeSec] = useState<number>(0);
   const [playing, setPlaying] = useState<boolean>(true);
@@ -131,7 +139,7 @@ export const ShysSpecPreviewStage: React.FC = () => {
   const analyzed = useMemo(() => analyzeTakeExact(preset.chars, RULES, COH), [preset]);
   const totalDuration = Math.max(0.5, analyzed.end + 0.9);
 
-  // 播放循環（不受 Windows reduced-motion 卡住）
+  // 播放循環：hold 模式播完定格於最終畫面（不自動循環重播）；continuous 模式維持循環
   useEffect(() => {
     if (!playing) return;
     let rafId: number | null = null;
@@ -140,17 +148,29 @@ export const ShysSpecPreviewStage: React.FC = () => {
     const tick = (now: number) => {
       const dt = Math.min(0.1, (now - lastFrameRef.current) / 1000);
       lastFrameRef.current = now;
+      let shouldStop = false;
       setTimeSec((prev) => {
         const next = prev + dt * speed;
-        return next >= totalDuration ? 0 : next;
+        if (next >= totalDuration) {
+          if (playbackMode === 'hold') {
+            shouldStop = true;
+            return totalDuration;
+          }
+          return 0;
+        }
+        return next;
       });
+      if (shouldStop) {
+        setPlaying(false);
+        return;
+      }
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
-  }, [playing, speed, totalDuration]);
+  }, [playing, speed, totalDuration, playbackMode]);
 
   // 依組長原碼 seg 決定當前顯示的句子段
   let currentSeg = 0;
@@ -168,11 +188,15 @@ export const ShysSpecPreviewStage: React.FC = () => {
       const tt = timeSec - c.start;
       const p = shysClamp(tt / c.d, 0, 1);
       const speaking = timeSec >= c.start && timeSec < c.end;
+      const isHold = playbackMode === 'hold';
+      const charT = isHold ? Math.min(timeSec, c.end) : timeSec;
 
       if (v.crack > 0) {
         let env = 0;
         if (timeSec >= c.start) {
-          if (speaking) {
+          if (isHold) {
+            env = 0.72 * shysEase(p);
+          } else if (speaking) {
             env =
               shysEase(shysClamp(tt / 0.05, 0, 1)) *
               (0.55 + 0.45 * Math.abs(Math.sin(timeSec * 34 + idx * 1.7))) *
@@ -181,17 +205,17 @@ export const ShysSpecPreviewStage: React.FC = () => {
             env = 0.4 * (1 - shysEase(shysClamp((timeSec - c.end) / 0.4, 0, 1))) + 0.06;
           }
         }
-        drawSpikyGlyph(cv, c.c, v.size, v.weight, v.crack * env, timeSec, idx * 5 + 40);
+        drawSpikyGlyph(cv, c.c, v.size, v.weight, v.crack * env, charT, idx * 5 + 40);
       } else if (v.warp > 0) {
         const flow = speaking ? timeSec : Math.min(timeSec, c.end);
         drawLiquifyGlyph(cv, c.c, v.size, v.weight, v.warp * shysEase(p), flow, idx * 7 + 50, COH.tex);
       } else if (c.evx === 'fisheye') {
         drawBulgeGlyph(cv, c.c, v.size, v.weight, 0.45 * shysEase(shysClamp(tt / 0.35, 0, 1)));
       } else if (c.evx === 'tremble' || c.shake > 0.4) {
-        drawRippleGlyph(cv, c.c, v.size, v.weight, 1.6, timeSec);
+        drawRippleGlyph(cv, c.c, v.size, v.weight, 1.6, charT);
       }
     });
-  }, [analyzed, currentSeg, timeSec]);
+  }, [analyzed, currentSeg, timeSec, playbackMode]);
 
   return (
     <div className="w-full rounded-2xl bg-[#111111] border border-white/10 overflow-hidden shadow-xl">
