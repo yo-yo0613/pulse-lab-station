@@ -427,6 +427,8 @@ export const DEFAULT_RULES: readonly SubtitleRule[] = Object.freeze(
 
 export const DEFAULT_COHERENCE: SubtitleCoherence = Object.freeze({
   ...(rawDefaultPlan.coh as SubtitleCoherence),
+  // 預設隱藏文字後方灰色語調虛線，保留手動開啟，不影響音高 y 文字高低變化
+  curve: false,
 });
 
 function clampNum(v: unknown, min: number, max: number, fallback: number): number {

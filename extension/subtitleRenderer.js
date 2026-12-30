@@ -870,7 +870,10 @@ var ShysSubtitleRenderer = (function(exports) {
 		}
 	]);
 	var DEFAULT_RULES = Object.freeze(shysParamsDefault_default.rules.map((r) => Object.freeze({ ...r })));
-	var DEFAULT_COHERENCE = Object.freeze({ ...shysParamsDefault_default.coh });
+	var DEFAULT_COHERENCE = Object.freeze({
+		...shysParamsDefault_default.coh,
+		curve: false
+	});
 	function clampNum(v, min, max, fallback) {
 		const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
 		if (typeof n !== "number" || !Number.isFinite(n)) return fallback;

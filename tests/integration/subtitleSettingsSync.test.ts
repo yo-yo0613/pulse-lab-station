@@ -272,4 +272,90 @@ describe('Subtitle settings integration: renderer + acoustic sync + stress', () 
     // Char 1 moved from entering offset (t=3050) to its final settled position (t=5000)
     expect(mid.translates[1][1]).toBeGreaterThan(after1.translates[1][1]);
   });
+
+  it('hides dashed intonation curve by default (coh.curve=false) without affecting pitch yOff, and renders it when manually enabled', () => {
+    const defaultCfg = SubtitleConfig.cloneDefaultConfig();
+    expect(defaultCfg.coordination.curve).toBe(false);
+
+    const charStates = [
+      {
+        ch: '高',
+        idx: 0,
+        bornAt: 0,
+        sizeMul: 1,
+        sx: 1,
+        weight: 600,
+        yOff: -24,
+        rot: 0,
+        alpha: 1,
+        blur: 0,
+        fx: 'none',
+        fxAmt: 0,
+      },
+      {
+        ch: '低',
+        idx: 1,
+        bornAt: 0,
+        sizeMul: 1,
+        sx: 1,
+        weight: 600,
+        yOff: 18,
+        rot: 0,
+        alpha: 1,
+        blur: 0,
+        fx: 'none',
+        fxAmt: 0,
+      },
+    ];
+
+    const ctxDefault = {
+      ...createMockCanvas2dContext(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      lineTo: vi.fn(),
+      setLineDash: vi.fn(),
+      stroke: vi.fn(),
+    };
+    SubtitleRenderer.renderSubtitleFrame({
+      ctx: ctxDefault,
+      width: 960,
+      height: 220,
+      dpr: 1,
+      charStates,
+      now: 5000,
+      spikeEnv: { active: false, amplitude: 0 },
+      dramaMode: 'demo',
+      config: defaultCfg,
+    });
+    // Dashed curve NOT drawn by default, while pitch yOff still separates vertical positions
+    expect(ctxDefault.stroke).not.toHaveBeenCalled();
+    const defaultTranslates = (ctxDefault.translate as ReturnType<typeof vi.fn>).mock.calls;
+    expect(defaultTranslates[0][1]).toBeLessThan(defaultTranslates[1][1]);
+
+    // Manually enabling coh.curve draws the intonation curve
+    const curveOnCfg = SubtitleConfig.cloneDefaultConfig();
+    curveOnCfg.coordination.curve = true;
+    const ctxCurveOn = {
+      ...createMockCanvas2dContext(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      lineTo: vi.fn(),
+      setLineDash: vi.fn(),
+      stroke: vi.fn(),
+    };
+    SubtitleRenderer.renderSubtitleFrame({
+      ctx: ctxCurveOn,
+      width: 960,
+      height: 220,
+      dpr: 1,
+      charStates,
+      now: 5000,
+      spikeEnv: { active: false, amplitude: 0 },
+      dramaMode: 'demo',
+      config: curveOnCfg,
+    });
+    expect(ctxCurveOn.stroke).toHaveBeenCalledTimes(1);
+  });
 });
