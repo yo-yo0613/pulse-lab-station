@@ -35,6 +35,38 @@
   }
 
   /**
+   * 從 YouTube 雙行滾動 CC DOM（.ytp-caption-segment[]）只抽取當前活躍短句，
+   * 避免把上一句尾巴與下一句開頭硬黏在同一行。
+   */
+  function extractActiveCcLine(segments, maxLength) {
+    const limit = typeof maxLength === 'number' && maxLength > 0 ? maxLength : 14;
+    if (!Array.isArray(segments) || segments.length === 0) return '';
+    const cleaned = segments.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
+    if (cleaned.length === 0) return '';
+
+    let candidate = cleaned[cleaned.length - 1];
+    if (cleaned.length >= 2) {
+      const prev = cleaned[cleaned.length - 2];
+      const latestChars = Array.from(candidate);
+      const prevEndsSentence = /[。！？!?]$/.test(prev);
+      if (latestChars.length <= 2 && !prevEndsSentence) {
+        const joined = `${prev}${candidate}`;
+        if (Array.from(joined).length <= limit) {
+          candidate = joined;
+        }
+      }
+    }
+
+    const clauses = candidate
+      .split(/[，。！？、；;,.!?]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const latestClause = clauses.length > 0 ? clauses[clauses.length - 1] : candidate;
+    const chars = Array.from(latestClause);
+    return chars.length > limit ? chars.slice(-limit).join('') : latestClause;
+  }
+
+  /**
    * 比對 YouTube CC 字幕更新是否屬於自動字幕往後追加（避免重置整行定格動畫）
    */
   function diffCaptionUpdate(prevText, nextText, maxLength) {
@@ -100,6 +132,7 @@
   const api = {
     clamp,
     createSelfNormalizer,
+    extractActiveCcLine,
     diffCaptionUpdate,
     evaluateSpikeEnvelope,
     computeCharStyle,

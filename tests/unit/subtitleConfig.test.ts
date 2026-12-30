@@ -40,8 +40,9 @@ describe('extension/subtitleConfig.js', () => {
     expect(def.animation.primaryEffect).toBe('auto');
     expect(def.animation.effects).toEqual({ spiky: true, ripple: true, bulge: true });
     expect(def.animation.durationMs).toBe(565);
-    expect(def.animation.sensitivity).toBe(1.15);
-    expect(def.animation.triggerThreshold).toBe(1.45);
+    expect(def.animation.sensitivity).toBe(1.0);
+    expect(def.animation.triggerThreshold).toBe(1.85);
+    expect(def.animation.minBurstRms).toBe(0.16);
     expect(def.animation.audioOffsetMs).toBe(-80);
   });
 
@@ -165,10 +166,10 @@ describe('extension/subtitleConfig.js', () => {
     expect(SubtitleConfig.importConfigJson(JSON.stringify({ hello: 'world' })).ok).toBe(false);
   });
 
-  it('exposes single-source-of-truth FIELD_BOUNDS for all 22 numeric fields and keeps defaults inside bounds', () => {
+  it('exposes single-source-of-truth FIELD_BOUNDS for all 23 numeric fields and keeps defaults inside bounds', () => {
     const def = SubtitleConfig.cloneDefaultConfig();
     const paths = Object.keys(SubtitleConfig.FIELD_BOUNDS);
-    expect(paths).toHaveLength(22);
+    expect(paths).toHaveLength(23);
     paths.forEach((p) => {
       const bound = SubtitleConfig.getBoundForPath(p);
       expect(bound).not.toBeNull();

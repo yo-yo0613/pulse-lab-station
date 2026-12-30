@@ -314,6 +314,17 @@
             <input id="triggerThreshold" type="range" />
           </div>
 
+          <div class="field-range" data-bind="animation.minBurstRms" data-unit="RMS">
+            <div class="field-head">
+              <label for="minBurstRms">爆發絕對音量底線（防安靜誤觸）</label>
+              <div class="num-wrap">
+                <input id="minBurstRmsNum" type="number" />
+                <span class="unit">RMS</span>
+              </div>
+            </div>
+            <input id="minBurstRms" type="range" />
+          </div>
+
           <div class="field-range" data-bind="animation.audioOffsetMs" data-unit="ms">
             <div class="field-head">
               <label for="audioOffsetMs">音訊與動畫時間偏移（預設 -80ms）</label>

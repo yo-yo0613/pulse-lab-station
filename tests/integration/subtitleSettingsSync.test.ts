@@ -242,6 +242,10 @@ describe('Subtitle settings integration: renderer + acoustic sync + stress', () 
 
     const renderAt = (now: number) => {
       const ctx = createMockCanvas2dContext();
+      const alphas: number[] = [];
+      ctx.fillText = vi.fn(() => {
+        alphas.push(ctx.globalAlpha);
+      });
       SubtitleRenderer.renderSubtitleFrame({
         ctx,
         width: 960,
@@ -256,21 +260,23 @@ describe('Subtitle settings integration: renderer + acoustic sync + stress', () 
       return {
         translates: (ctx.translate as ReturnType<typeof vi.fn>).mock.calls,
         scales: (ctx.scale as ReturnType<typeof vi.fn>).mock.calls,
+        alphas,
       };
     };
 
-    // At t = 3050ms: char 0 ('爆') is already finished (> 565ms) and frozen; char 1 ('新') just spawned (50ms) and is still entering
+    // At t = 3050ms: char 0 ('爆') is already finished (> 565ms) and frozen; char 1 ('新') just spawned (50ms) and is fading in
     const mid = renderAt(3050);
     // At t = 5000ms and t = 9000ms: both chars are finished and MUST stay 100% frozen (zero jitter / drift)
     const after1 = renderAt(5000);
     const after2 = renderAt(9000);
 
-    // Earlier char 0 stayed frozen at identical coordinates even while char 1 was animating at t=3050
+    // Earlier char 0 stayed frozen at identical coordinates even while char 1 was fading in at t=3050
     expect(mid.translates[0]).toEqual(after1.translates[0]);
     expect(after1.translates).toEqual(after2.translates);
     expect(after1.scales).toEqual(after2.scales);
-    // Char 1 moved from entering offset (t=3050) to its final settled position (t=5000)
-    expect(mid.translates[1][1]).toBeGreaterThan(after1.translates[1][1]);
+    // Char 1 enters via pure opacity fade-in with ZERO vertical bounce (enterY = 0)
+    expect(mid.translates[1][1]).toBe(after1.translates[1][1]);
+    expect(mid.alphas[1]).toBeLessThan(after1.alphas[1]);
   });
 
   it('hides dashed intonation curve by default (coh.curve=false) without affecting pitch yOff, and renders it when manually enabled', () => {

@@ -1142,6 +1142,13 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
                 onChange={(v) => updateConfig((c) => { c.animation.triggerThreshold = v; })}
               />
               <RangeNumberField
+                label="爆發絕對音量底線 (RMS)"
+                boundKey="animation.minBurstRms"
+                value={config.animation.minBurstRms}
+                unit="RMS"
+                onChange={(v) => updateConfig((c) => { c.animation.minBurstRms = v; })}
+              />
+              <RangeNumberField
                 label="音訊與動畫時間偏移（共用 coh.off）"
                 boundKey="animation.audioOffsetMs"
                 value={config.animation.audioOffsetMs}

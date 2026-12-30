@@ -1022,8 +1022,9 @@ var ShysSubtitleRenderer = (function(exports) {
 			durationMs: 565,
 			intensityPct: 100,
 			scalePct: 135,
-			sensitivity: 1.15,
-			triggerThreshold: 1.45,
+			sensitivity: 1,
+			triggerThreshold: 1.85,
+			minBurstRms: .16,
 			audioOffsetMs: -80
 		}),
 		rules: DEFAULT_RULES,
@@ -1114,6 +1115,11 @@ var ShysSubtitleRenderer = (function(exports) {
 			min: 1.05,
 			max: 2.2,
 			step: .05
+		},
+		"animation.minBurstRms": {
+			min: .04,
+			max: .45,
+			step: .01
 		},
 		"animation.audioOffsetMs": {
 			min: -500,
@@ -1245,6 +1251,7 @@ var ShysSubtitleRenderer = (function(exports) {
 				scalePct: clampField(a.scalePct, "animation.scalePct", def.animation.scalePct, 0),
 				sensitivity: clampField(a.sensitivity, "animation.sensitivity", def.animation.sensitivity, 2),
 				triggerThreshold: clampField(a.triggerThreshold, "animation.triggerThreshold", def.animation.triggerThreshold, 2),
+				minBurstRms: clampField(a.minBurstRms, "animation.minBurstRms", def.animation.minBurstRms, 2),
 				audioOffsetMs
 			},
 			rules: sanitizedRules,
@@ -1686,7 +1693,7 @@ var ShysSubtitleRenderer = (function(exports) {
 			const age = Math.max(0, (now - (st.bornAt || now)) / 1e3);
 			const popDur = .14 / Math.max(.3, speedMul);
 			const pop = animEnabled ? shysEase(age / popDur) : 1;
-			const enterY = animEnabled ? (1 - pop) * 14 : 0;
+			const enterY = 0;
 			const holdProgress = isHoldMode ? shysClamp(age / holdDurSec, 0, 1) : 1;
 			const holdEase = isHoldMode ? shysEase(holdProgress) : 1;
 			const isFrozen = isHoldMode && holdProgress >= 1;
@@ -1704,7 +1711,8 @@ var ShysSubtitleRenderer = (function(exports) {
 			const burstBoost = animEnabled && !isHoldMode && effectiveFx === "spiky" && spikeEnv && spikeEnv.active ? 1 + .12 * intensityMul * spikeEnv.amplitude : 1;
 			const effectiveSy = animEnabled && typeof st.sy === "number" ? st.sy : 1;
 			ctx.scale(effectiveSx * burstBoost, effectiveSy * burstBoost);
-			ctx.globalAlpha = shysClamp(st.alpha * (.35 + .65 * pop) * globalOpacity, .15, 1);
+			const fadeAlpha = animEnabled ? pop : 1;
+			ctx.globalAlpha = shysClamp(st.alpha * fadeAlpha * globalOpacity, 0, 1);
 			const activeFontFamily = st.fontOverride || fontFamily;
 			const drawWeight = st.fx !== "none" || st.weight >= 800 ? st.weight : cfg.typography.fontWeight;
 			if (animEnabled && st.echoPx && st.echoPx > .5) {

@@ -8,7 +8,7 @@
   let audioCtx = null;
   let matsEnabled = true;
   let dramaMode = 'demo'; // 'demo' (強烈對比) | 'balanced' (平衡)
-  let sensitivity = 1.15; // 0.6 .. 1.8
+  let sensitivity = 1.0; // 0.6 .. 1.8
   let manualBurstUntil = 0;
 
   const Core = globalThis.MatsCaptionCore;
@@ -22,6 +22,10 @@
   let activeConfig = ConfigMod ? ConfigMod.cloneDefaultConfig() : null;
   const selfNormalizer = Core.createSelfNormalizer(240);
   const acousticRing = Sync ? Sync.createAcousticRingBuffer(5000) : null;
+  const asrSegmenter =
+    Sync && typeof Sync.createAsrPhraseSegmenter === 'function'
+      ? Sync.createAsrPhraseSegmenter({ maxLen: 14, silenceClearMs: 2000 })
+      : null;
   let spikeTriggeredAtMs = null;
   let asrActive = false;
   let asrAcceptingCaptions = true;
@@ -158,6 +162,9 @@
     lastCaptionSource = 'none';
     spikeTriggeredAtMs = null;
     manualBurstUntil = 0;
+    if (asrSegmenter && (!onlyIfSource || onlyIfSource === 'asr')) {
+      asrSegmenter.reset();
+    }
     rebuildCharSpans('');
     if (canvasCtx && canvasEl) {
       canvasCtx.save();
@@ -479,13 +486,15 @@
       }
       return;
     }
-    const joined = Array.from(segments)
+    const segmentTexts = Array.from(segments)
       .map((s) => (s.textContent || '').trim())
-      .filter(Boolean)
-      .join(' ')
-      .trim();
+      .filter(Boolean);
+    const activeLine =
+      typeof Core.extractActiveCcLine === 'function'
+        ? Core.extractActiveCcLine(segmentTexts, 14)
+        : segmentTexts.join(' ').trim();
 
-    const diff = Core.diffCaptionUpdate(currentCaptionText, joined, 14);
+    const diff = Core.diffCaptionUpdate(currentCaptionText, activeLine, 14);
     if (diff.kind === 'noop') return;
     lastCaptionSource = 'cc';
     if (diff.kind === 'append') {
@@ -564,6 +573,18 @@
         spikeTriggeredAtMs = null;
       }
 
+      if (
+        asrActive &&
+        lastCaptionSource === 'asr' &&
+        asrSegmenter &&
+        videoEl &&
+        !videoEl.paused &&
+        now > manualBurstUntil &&
+        asrSegmenter.shouldClearForSilence(Date.now())
+      ) {
+        clearCaptionOverlay('asr');
+      }
+
       if (matsEnabled && videoEl && charStates.length > 0) {
         const isManualBurst = now < manualBurstUntil;
         let rms = 0;
@@ -624,13 +645,13 @@
           sustainedHighSec = Math.max(0, sustainedHighSec - dtSec * 1.8);
         }
 
-        if (isVoiced) {
-          const speedCps = charStates.length > 16 ? 7.0 : 5.0;
+        if (isVoiced && lastCaptionSource !== 'asr') {
+          const speedCps = charStates.length > 12 ? 4.8 : 3.6;
           cursorFloat = Math.min(charStates.length - 1, cursorFloat + dtSec * speedCps);
         }
 
         const activeIdx = clamp(Math.floor(cursorFloat), 0, charStates.length - 1);
-        const st = charStates[activeIdx];
+        const st = lastCaptionSource !== 'asr' ? charStates[activeIdx] : null;
 
         if (st && !st.locked && isVoiced) {
           st.locked = true;
@@ -647,21 +668,27 @@
           const sxMaxScale = sxRule && sxRule.on ? clamp((sxRule.outMax || 220) / 100, 1.0, 2.5) : 1.0;
           const emphWeight = weightRule && weightRule.on ? clamp(weightRule.outMax || 900, 500, 900) : 900;
           const animEnabled = animCfg ? animCfg.enabled !== false : true;
-          const threshold = animCfg ? animCfg.triggerThreshold : 1.45;
+          const threshold = animCfg ? animCfg.triggerThreshold : 1.85;
+          const minBurstRms = animCfg && typeof animCfg.minBurstRms === 'number' ? animCfg.minBurstRms : 0.16;
           const effectsAllowed = animCfg ? animCfg.effects : { spiky: true, ripple: true, bulge: true };
           const primaryEffect = animCfg ? animCfg.primaryEffect : 'auto';
           const scaleFactor = animCfg ? animCfg.scalePct / 135 : 1;
           const baseWeight = activeConfig ? activeConfig.typography.fontWeight : 600;
 
           const isPunct = /[，。！？、,.!?…\s]/.test(st.ch);
-          const isPeak = animEnabled && !isPunct && (isManualBurst || ratio > threshold) && peakCountInLine < maxHighlights;
+          const isPeak =
+            animEnabled &&
+            !isPunct &&
+            (isManualBurst || (ratio > threshold && rms >= minBurstRms)) &&
+            peakCountInLine < maxHighlights;
           const isSustained =
             animEnabled &&
             !isPunct &&
             !isPeak &&
             stretchCountInLine < 1 &&
             sustainedHighSec > 0.28 &&
-            ratio > Math.max(1.15, threshold - 0.2);
+            ratio > Math.max(1.25, threshold - 0.25) &&
+            rms >= minBurstRms * 0.75;
           const isTense =
             animEnabled &&
             !isPunct &&
@@ -669,7 +696,8 @@
             !isSustained &&
             tenseCountInLine < 1 &&
             highFreqRatio > 0.5 &&
-            ratio > 1.12;
+            ratio > 1.25 &&
+            rms >= minBurstRms * 0.7;
           const isQuiet = ratio < 0.78;
 
           if (isPeak) {
@@ -894,23 +922,35 @@
       const hasCc = Boolean(playerEl && playerEl.querySelector('.ytp-caption-segment'));
       if (hasCc) return;
 
-      const text = msg.frame.text.trim();
-      if (!text) return;
+      const segThSec = activeConfig?.coordination?.segTh ?? 0.25;
+      const seg = asrSegmenter
+        ? asrSegmenter.ingest(msg.frame, { segThSec })
+        : {
+            kind: 'replace',
+            text:
+              Sync && typeof Sync.extractLatestPhrase === 'function'
+                ? Sync.extractLatestPhrase(msg.frame.text.trim(), 14)
+                : msg.frame.text.trim().slice(-14),
+            words: Array.isArray(msg.frame.words) ? msg.frame.words : [],
+            preservedPrefixLen: 0,
+            utteranceEnded: Boolean(msg.frame.speechFinal || msg.frame.isFinal),
+          };
 
-      const phrase =
-        Sync && typeof Sync.extractLatestPhrase === 'function'
-          ? Sync.extractLatestPhrase(text, 14)
-          : text.slice(-14);
-      if (!phrase) return;
+      if (seg.kind === 'noop' || !seg.text) return;
 
       const prevStates = charStates.slice();
       lastCaptionSource = 'asr';
-      currentCaptionText = phrase;
+      currentCaptionText = seg.text;
       rebuildCharSpans(currentCaptionText);
 
-      // 套用 5 秒聲學緩衝回查＋雙階段（Interim 平穩 / Final 爆裂）計畫
+      // 套用 5 秒聲學緩衝回查＋雙階段（Interim 平穩 / Final 爆裂）計畫，並嚴格保留前綴字 bornAt 防重播
       if (Sync && acousticRing) {
-        const plan = Sync.buildAsrCharPlan(msg.frame, acousticRing, selfNormalizer.getAverage(), {
+        const segmentedFrame = {
+          ...msg.frame,
+          text: seg.text,
+          words: seg.words,
+        };
+        const plan = Sync.buildAsrCharPlan(segmentedFrame, acousticRing, selfNormalizer.getAverage(), {
           sensitivity,
           dramaMode,
           streamStartEpochMs: asrStreamStartEpochMs,
@@ -920,9 +960,8 @@
         for (let i = 0; i < Math.min(charStates.length, plan.length); i++) {
           const p = plan[i];
           const st = charStates[i];
-          const prev = prevStates[i];
-          const keepBornAt =
-            prev && prev.ch === st.ch && prev.fx === p.fx && typeof prev.bornAt === 'number';
+          const prev = i < seg.preservedPrefixLen ? prevStates[i] : null;
+          const keepBornAt = prev && prev.ch === st.ch && typeof prev.bornAt === 'number';
           st.locked = Boolean(msg.frame.isFinal);
           st.bornAt = keepBornAt ? prev.bornAt : now;
           st.sizeMul = p.sizeMul;
@@ -944,7 +983,9 @@
 
   window.addEventListener('yt-navigate-finish', () => {
     currentCaptionText = '';
+    lastCaptionSource = 'none';
     selfNormalizer.reset();
+    if (asrSegmenter) asrSegmenter.reset();
     spikeTriggeredAtMs = null;
     rebuildCharSpans('');
     window.setTimeout(initForPlayer, 450);

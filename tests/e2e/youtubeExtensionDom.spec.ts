@@ -368,4 +368,144 @@ test.describe('YouTube Extension Local DOM Fixture', () => {
     await expect(page.locator('#mats-yt-host')).toHaveCount(0);
     expect(pageErrors).toEqual([]);
   });
+
+  test('segmentation & canvas hold-freeze regression (simulated DOM fixture): cleanly separates sentences, deduplicates frames, prevents CC two-line gluing, and holds canvas pixels steady', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.addInitScript(() => {
+      const msgListeners: Array<(msg: unknown) => void> = [];
+      (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void }).__shysEmitRuntimeMsg = (
+        msg: unknown
+      ) => {
+        msgListeners.forEach((fn) => fn(msg));
+      };
+      (window as unknown as { chrome: unknown }).chrome = {
+        storage: {
+          local: {
+            get: (defaults: Record<string, unknown>, cb: (r: Record<string, unknown>) => void) =>
+              cb({ ...defaults, matsEnabled: true }),
+            set: () => {},
+          },
+          onChanged: { addListener: () => {} },
+        },
+        runtime: {
+          id: 'mock-ext-seg-test',
+          onMessage: { addListener: (fn: (msg: unknown) => void) => msgListeners.push(fn) },
+          sendMessage: () => {},
+        },
+      };
+    });
+
+    await page.goto(FIXTURE_URL);
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/matsCaptionCore.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/subtitleConfig.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/subtitleRenderer.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/acousticSync.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/content.js') });
+    await page.waitForTimeout(800);
+
+    const readRenderedText = () =>
+      page.evaluate(() =>
+        Array.from(
+          document.getElementById('mats-yt-host')?.shadowRoot?.querySelectorAll('.ch') ?? []
+        )
+          .map((el) => el.textContent)
+          .join('')
+      );
+
+    // 1. Two-line rolling CC segments must render ONLY the active clause without gluing old sentence
+    await page.evaluate(() => {
+      const container = document.querySelector('.ytp-caption-window-container');
+      if (container) {
+        container.innerHTML =
+          '<span class="ytp-caption-segment">2009年</span><span class="ytp-caption-segment">北科發生了巨大的變化</span>';
+      }
+    });
+    await page.waitForTimeout(150);
+    expect(await readRenderedText()).toBe('北科發生了巨大的變化');
+
+    // 2. Switch to ASR mode (remove CC), verify sentence separation, deduplication, and canvas pixel freeze
+    await page.evaluate(() => {
+      document.querySelectorAll('.ytp-caption-segment').forEach((el) => el.remove());
+      const emit = (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void })
+        .__shysEmitRuntimeMsg;
+      const now = Date.now();
+      emit({
+        type: 'SHYS_ASR_STATUS',
+        status: { ok: true, code: 'CAPTURE_ACTIVE', streamStartEpochMs: now - 500 },
+      });
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        frame: {
+          mode: 'asr',
+          engine: 'deepgram',
+          text: '2009年',
+          isFinal: true,
+          isChunkFinal: true,
+          speechFinal: true,
+          receivedAtMs: now,
+          words: [{ word: '2009年', start: 0.1, end: 0.4 }],
+        },
+      });
+      // Duplicate frame -> must NOT duplicate text
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        frame: {
+          mode: 'asr',
+          engine: 'deepgram',
+          text: '2009年',
+          isFinal: true,
+          isChunkFinal: true,
+          speechFinal: true,
+          receivedAtMs: now + 50,
+          words: [{ word: '2009年', start: 0.1, end: 0.4 }],
+        },
+      });
+    });
+    await page.waitForTimeout(150);
+    expect(await readRenderedText()).toBe('2009年');
+
+    // Next sentence cleanly replaces '2009年' (never glues as '2009年北科發生了巨大的變化')
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void })
+        .__shysEmitRuntimeMsg;
+      const now = Date.now();
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        frame: {
+          mode: 'asr',
+          engine: 'deepgram',
+          text: '北科發生了巨大的變化',
+          isFinal: true,
+          isChunkFinal: true,
+          speechFinal: true,
+          receivedAtMs: now,
+          words: [{ word: '北科發生了巨大的變化', start: 0.8, end: 1.5 }],
+        },
+      });
+    });
+    await page.waitForTimeout(700);
+    expect(await readRenderedText()).toBe('北科發生了巨大的變化');
+
+    // Verify rendered canvas has non-empty pixels AND freezes bit-for-bit in One-shot + Hold mode
+    const canvasSnap1 = await page.evaluate(() => {
+      const canvas = document
+        .getElementById('mats-yt-host')
+        ?.shadowRoot?.querySelector('.mats-canvas') as HTMLCanvasElement | null;
+      return canvas ? canvas.toDataURL() : '';
+    });
+    expect(canvasSnap1.length).toBeGreaterThan(200);
+    await page.waitForTimeout(600);
+    const canvasSnap2 = await page.evaluate(() => {
+      const canvas = document
+        .getElementById('mats-yt-host')
+        ?.shadowRoot?.querySelector('.mats-canvas') as HTMLCanvasElement | null;
+      return canvas ? canvas.toDataURL() : '';
+    });
+    expect(canvasSnap2).toBe(canvasSnap1);
+    expect(pageErrors).toEqual([]);
+  });
 });

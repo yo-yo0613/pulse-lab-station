@@ -209,7 +209,8 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
     const age = Math.max(0, (now - (st.bornAt || now)) / 1000);
     const popDur = 0.14 / Math.max(0.3, speedMul);
     const pop = animEnabled ? shysEase(age / popDur) : 1;
-    const enterY = animEnabled ? (1 - pop) * 14 : 0;
+    // 取消逐字垂直進場彈跳（enterY 固定為 0），改以純透明度平穩淡入並保留音高 yOff 與字形變形
+    const enterY = 0;
 
     // One-shot Animation + Hold：每個字依各自 bornAt 播放一次變形後即定格最終形狀，停止持續浮動／抖動
     const holdProgress = isHoldMode ? shysClamp(age / holdDurSec, 0, 1) : 1;
@@ -241,7 +242,8 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
         : 1;
     const effectiveSy = animEnabled && typeof st.sy === 'number' ? st.sy : 1;
     ctx.scale(effectiveSx * burstBoost, effectiveSy * burstBoost);
-    ctx.globalAlpha = shysClamp(st.alpha * (0.35 + 0.65 * pop) * globalOpacity, 0.15, 1);
+    const fadeAlpha = animEnabled ? pop : 1;
+    ctx.globalAlpha = shysClamp(st.alpha * fadeAlpha * globalOpacity, 0, 1);
 
     const activeFontFamily = st.fontOverride || fontFamily;
     const drawWeight = st.fx !== 'none' || st.weight >= 800 ? st.weight : cfg.typography.fontWeight;

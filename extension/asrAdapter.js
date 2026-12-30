@@ -77,6 +77,20 @@
     }
     if (!data || typeof data !== 'object') return null;
 
+    if (data.type === 'UtteranceEnd') {
+      return {
+        mode: 'asr',
+        engine: 'deepgram',
+        type: 'utterance_end',
+        text: '',
+        words: [],
+        isFinal: true,
+        isChunkFinal: true,
+        speechFinal: true,
+        receivedAtMs: Date.now(),
+      };
+    }
+
     const alt = data.channel && Array.isArray(data.channel.alternatives)
       ? data.channel.alternatives[0]
       : null;
@@ -97,12 +111,18 @@
           }))
       : [];
 
+    const isChunkFinal = Boolean(data.is_final);
+    const speechFinal = Boolean(data.speech_final);
+
     return {
       mode: 'asr',
       engine: 'deepgram',
+      type: 'transcript',
       text,
       words,
-      isFinal: Boolean(data.is_final || data.speech_final),
+      isFinal: isChunkFinal || speechFinal,
+      isChunkFinal,
+      speechFinal,
       receivedAtMs: Date.now(),
     };
   }
@@ -120,7 +140,8 @@
       interim_results: 'true',
       punctuate: 'true',
       smart_format: 'true',
-      endpointing: '150',
+      endpointing: '250',
+      utterance_end_ms: '1000',
     });
     return `wss://api.deepgram.com/v1/listen?${params.toString()}`;
   }

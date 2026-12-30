@@ -270,11 +270,11 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
           pitch01: heroDynamicOn ? 0.68 : 0.5,
           eventOverride: heroDynamicOn ? 'surprise' : '',
           intensity01: heroDynamicOn ? 0.85 : 0,
-          phaseTick,
+          phaseTick: playbackMode === 'hold' ? 1 : phaseTick,
           baseFontSizePx: 34,
         }
       ),
-    [heroDynamicOn, phaseTick]
+    [heroDynamicOn, playbackMode, phaseTick]
   );
 
   const showcaseStyles = useMemo(
@@ -289,11 +289,11 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
           pitch01: 0.6,
           eventOverride: activeShowcase.id === 'normal' ? '' : activeShowcase.id,
           intensity01: activeShowcase.id === 'normal' ? 0 : showcaseSlider / 100,
-          phaseTick,
+          phaseTick: playbackMode === 'hold' ? 1 : phaseTick,
           baseFontSizePx: 44,
         }
       ),
-    [activeShowcase, showcaseSlider, phaseTick]
+    [activeShowcase, showcaseSlider, playbackMode, phaseTick]
   );
 
   const renderSpokenChars = (
@@ -311,26 +311,24 @@ export const ShysV2ShowcaseApp: React.FC<ShysV2ShowcaseAppProps> = ({ onOpenLega
     return styles.map((s, idx) => {
       const charStart = idx * stepSec;
       const shown = t >= charStart && !isResetting;
-      const progress = shown ? Math.min(1, Math.max(0.28, (t - charStart) / 0.16)) : 0;
+      const progress = shown ? Math.min(1, Math.max(0.05, (t - charStart) / 0.16)) : 0;
       const eased = 1 - Math.pow(1 - progress, 3);
-      const slideY = (1 - eased) * 14;
-      const popScale = 0.86 + eased * 0.14;
 
       return (
         <span
           key={`${idx}-${s.char}`}
           data-testid={darkBg ? `hero-char-${idx}` : undefined}
-          className="inline-block transition-[transform,opacity] duration-150"
+          className="inline-block transition-opacity duration-150"
           style={{
             fontSize: `${s.fontSizePx}px`,
             fontWeight: s.fontWeight,
             fontFamily: s.isKaiti
               ? '"DFKai-SB", "BiauKai", "Kaiti TC", serif'
               : '"Noto Sans TC", "Inter", system-ui, sans-serif',
-            transform: `translate3d(${s.translateXPx * 0.25}px, ${(s.translateYPx + slideY).toFixed(1)}px, 0) scale(${(s.scaleX * popScale).toFixed(2)}, ${(s.scaleY * popScale).toFixed(2)})`,
+            transform: `translate3d(${s.translateXPx * 0.25}px, ${s.translateYPx.toFixed(1)}px, 0) scale(${s.scaleX.toFixed(2)}, ${s.scaleY.toFixed(2)})`,
             letterSpacing: `${s.letterSpacingPx}px`,
             filter: s.blurPx > 0.05 && shown ? `blur(${s.blurPx}px)` : undefined,
-            opacity: shown ? Number((s.opacity * eased).toFixed(2)) : 0.08,
+            opacity: shown ? Number((s.opacity * eased).toFixed(2)) : 0,
             textShadow:
               darkBg && s.isHighlight && shown ? '0 0 18px rgba(255,255,255,0.45)' : undefined,
             color: darkBg ? '#FFFFFF' : '#0A0A0A',

@@ -97,26 +97,51 @@ test.describe('Web Admin Studio Interactive QA (?mode=admin)', () => {
     const contFrame2 = await previewCanvas.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
     expect(contFrame2).not.toBe(contFrame1);
 
-    // 7. Verify Option A Bridge handshake updates top-bar connection status pill & syncs incoming config
+    // 7. Verify configurable minBurstRms slider updates & syncs via Option A Bridge postMessage
+    const syncMessages: Array<{
+      type?: string;
+      config?: { animation?: { minBurstRms?: number } };
+    }> = [];
+    await page.exposeFunction('__recordSyncMsg', (msg: unknown) => {
+      syncMessages.push(
+        msg as { type?: string; config?: { animation?: { minBurstRms?: number } } }
+      );
+    });
     await page.evaluate(() => {
+      window.addEventListener('message', (ev) => {
+        if (
+          ev.data?.channel === 'shys-admin-bridge-v1' &&
+          ev.data?.type === 'SHYS_ADMIN_SYNC_CONFIG'
+        ) {
+          (window as unknown as { __recordSyncMsg: (m: unknown) => void }).__recordSyncMsg(ev.data);
+        }
+      });
       window.postMessage(
         {
           channel: 'shys-admin-bridge-v1',
           type: 'SHYS_EXT_BRIDGE_READY',
-          version: '1.3.1',
+          version: '1.3.2',
           config: null,
         },
         window.location.origin
       );
     });
     await expect(page.getByTestId('admin-ext-status')).toContainText(
-      '已連線 YouTube 外掛 (v1.3.1)'
+      '已連線 YouTube 外掛 (v1.3.2)'
     );
+
+    const rmsField = page.locator('div.space-y-1\\.5', { hasText: '爆發絕對音量底線 (RMS)' });
+    const rmsNumInput = rmsField.locator('input[type="number"]');
+    await expect(rmsNumInput).toHaveValue('0.16');
+    await rmsNumInput.fill('0.22');
+    await rmsNumInput.dispatchEvent('change');
+    await page.waitForTimeout(150);
+    expect(syncMessages.some((m) => m.config?.animation?.minBurstRms === 0.22)).toBe(true);
 
     expect(pageErrors).toEqual([]);
   });
 
-  test('homepage hero showcase plays one-shot morph and holds frozen without fading out or looping', async ({
+  test('homepage hero showcase enters via pure opacity fade-in (no vertical bounce) and holds frozen without fading out or looping', async ({
     page,
   }) => {
     const pageErrors: string[] = [];
@@ -129,12 +154,19 @@ test.describe('Web Admin Studio Interactive QA (?mode=admin)', () => {
     const lastChar = page.getByTestId('hero-char-15');
     await expect(lastChar).toBeVisible();
 
+    // Sample vertical translateY during entrance vs after settled -> zero extra vertical bounce
+    const earlySnap = await lastChar.evaluate((el) => {
+      const cs = window.getComputedStyle(el);
+      return { transform: cs.transform, opacity: cs.opacity };
+    });
+
     // Wait for one-shot sequence to complete (3.2s holdEndSec), then verify styles stay 100% frozen with no fade-out/restart
     await page.waitForTimeout(3500);
     const snap1 = await lastChar.evaluate((el) => {
       const cs = window.getComputedStyle(el);
       return { transform: cs.transform, opacity: cs.opacity, fontSize: cs.fontSize };
     });
+    expect(snap1.transform).toBe(earlySnap.transform);
     expect(Number(snap1.opacity)).toBeGreaterThan(0.5);
 
     await page.waitForTimeout(1500);

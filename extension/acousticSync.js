@@ -87,6 +87,20 @@
     };
   }
 
+  function joinWordTokens(words) {
+    let out = '';
+    for (let i = 0; i < words.length; i++) {
+      const token = words[i] && typeof words[i].word === 'string' ? words[i].word.trim() : '';
+      if (!token) continue;
+      if (out && /[A-Za-z0-9]$/.test(out) && /^[A-Za-z0-9]/.test(token)) {
+        out += ' ' + token;
+      } else {
+        out += token;
+      }
+    }
+    return out;
+  }
+
   function extractLatestPhrase(text, maxLen) {
     const limit = typeof maxLen === 'number' && maxLen > 0 ? maxLen : 14;
     const trimmed = typeof text === 'string' ? text.trim() : '';
@@ -102,18 +116,232 @@
   }
 
   /**
+   * 依「詞間停頓 >= segThSec」與標點切出當前獨立語句，並回傳對齊後的 words 子陣列，
+   * 避免前句（如「2009年」）與下一句（「北科發生了巨大的變化」）黏在一起。
+   */
+  function extractCurrentUtterance(text, words, options) {
+    const maxLen =
+      options && typeof options.maxLen === 'number' && options.maxLen > 0 ? options.maxLen : 14;
+    const segThSec =
+      options && typeof options.segThSec === 'number' && Number.isFinite(options.segThSec)
+        ? clamp(options.segThSec, 0.08, 2.0)
+        : 0.25;
+
+    const safeWords = Array.isArray(words)
+      ? words.filter((w) => w && typeof w.word === 'string' && w.word.trim())
+      : [];
+
+    let activeWords = safeWords;
+    let sourceText = typeof text === 'string' ? text.trim() : '';
+
+    if (safeWords.length >= 2) {
+      let splitIdx = 0;
+      for (let i = 1; i < safeWords.length; i++) {
+        const prevEnd = safeWords[i - 1].end;
+        const currStart = safeWords[i].start;
+        if (
+          typeof prevEnd === 'number' &&
+          typeof currStart === 'number' &&
+          Number.isFinite(prevEnd) &&
+          Number.isFinite(currStart) &&
+          currStart - prevEnd >= segThSec
+        ) {
+          splitIdx = i;
+        }
+      }
+      if (splitIdx > 0) {
+        activeWords = safeWords.slice(splitIdx);
+        sourceText = joinWordTokens(activeWords);
+      }
+    }
+
+    const phrase = extractLatestPhrase(sourceText, maxLen);
+    if (!phrase) {
+      return { text: '', words: [] };
+    }
+
+    // 將 words 由尾端往回對齊至 phrase 長度，避免舊句字詞錯配到新短句
+    if (activeWords.length > 0) {
+      const targetCharCount = Array.from(phrase.replace(/\s+/g, '')).length;
+      const aligned = [];
+      let collected = 0;
+      for (let i = activeWords.length - 1; i >= 0 && collected < targetCharCount; i--) {
+        const cleanWord = activeWords[i].word.replace(/[，。！？、；;,.!?\s]+/g, '');
+        if (!cleanWord) continue;
+        aligned.unshift({ ...activeWords[i], word: cleanWord });
+        collected += Array.from(cleanWord).length;
+      }
+      activeWords = aligned;
+    }
+
+    return { text: phrase, words: activeWords };
+  }
+
+  /**
+   * ASR 串流斷句、去重與靜音清除狀態機：
+   * - 區分 isChunkFinal (is_final) 與 speechFinal (speech_final / UtteranceEnd)，避免單塊截碎
+   * - 漸進成長（interim -> final）保留前綴字數，不重設已定格字的 bornAt
+   * - 重複幀回傳 noop；靜音逾時自動觸發清除
+   */
+  function createAsrPhraseSegmenter(options) {
+    const maxLen =
+      options && typeof options.maxLen === 'number' && options.maxLen > 0 ? options.maxLen : 14;
+    const silenceClearMs =
+      options && typeof options.silenceClearMs === 'number' && options.silenceClearMs >= 400
+        ? options.silenceClearMs
+        : 2000;
+
+    let currentText = '';
+    let currentIsFinal = false;
+    let utteranceEnded = false;
+    let lastCaptionAtMs = 0;
+
+    return {
+      ingest(frame, ingestOpts) {
+        if (!frame || typeof frame !== 'object') {
+          return {
+            kind: 'noop',
+            text: currentText,
+            words: [],
+            preservedPrefixLen: Array.from(currentText).length,
+            utteranceEnded,
+          };
+        }
+        const nowMs =
+          typeof frame.receivedAtMs === 'number' && Number.isFinite(frame.receivedAtMs)
+            ? frame.receivedAtMs
+            : Date.now();
+
+        if (frame.type === 'utterance_end') {
+          utteranceEnded = true;
+          return {
+            kind: 'noop',
+            text: currentText,
+            words: [],
+            preservedPrefixLen: Array.from(currentText).length,
+            utteranceEnded: true,
+          };
+        }
+
+        const rawText = typeof frame.text === 'string' ? frame.text.trim() : '';
+        if (!rawText) {
+          return {
+            kind: 'noop',
+            text: currentText,
+            words: [],
+            preservedPrefixLen: Array.from(currentText).length,
+            utteranceEnded,
+          };
+        }
+
+        const segThSec =
+          ingestOpts && typeof ingestOpts.segThSec === 'number' ? ingestOpts.segThSec : 0.25;
+        const extracted = extractCurrentUtterance(rawText, frame.words, { maxLen, segThSec });
+        if (!extracted.text) {
+          return {
+            kind: 'noop',
+            text: currentText,
+            words: [],
+            preservedPrefixLen: Array.from(currentText).length,
+            utteranceEnded,
+          };
+        }
+
+        const nextText = extracted.text;
+        const isSpeechFinal = Boolean(
+          frame.speechFinal || /[。！？!?]$/.test(rawText)
+        );
+        const isFinalFlag = Boolean(frame.isFinal || frame.isChunkFinal || frame.speechFinal);
+
+        // 完全重複的字幕幀且沒有從 interim 升級為 final / speech_final -> 直接忽略（不重複、不重播動畫）
+        if (
+          nextText === currentText &&
+          (currentIsFinal || !isFinalFlag) &&
+          (!isSpeechFinal || utteranceEnded)
+        ) {
+          lastCaptionAtMs = nowMs;
+          return {
+            kind: 'noop',
+            text: currentText,
+            words: extracted.words,
+            preservedPrefixLen: Array.from(currentText).length,
+            utteranceEnded,
+          };
+        }
+
+        let kind = 'replace';
+        let preservedPrefixLen = 0;
+
+        if (!utteranceEnded && currentText) {
+          if (nextText === currentText) {
+            kind = 'grow';
+            preservedPrefixLen = Array.from(currentText).length;
+          } else if (nextText.startsWith(currentText)) {
+            kind = 'grow';
+            preservedPrefixLen = Array.from(currentText).length;
+          } else {
+            const prevChars = Array.from(currentText);
+            const nextChars = Array.from(nextText);
+            let common = 0;
+            while (
+              common < prevChars.length &&
+              common < nextChars.length &&
+              prevChars[common] === nextChars[common]
+            ) {
+              common += 1;
+            }
+            kind = 'replace';
+            preservedPrefixLen = common;
+          }
+        }
+
+        currentText = nextText;
+        currentIsFinal = isFinalFlag;
+        utteranceEnded = isSpeechFinal;
+        lastCaptionAtMs = nowMs;
+
+        return {
+          kind,
+          text: nextText,
+          words: extracted.words,
+          preservedPrefixLen,
+          utteranceEnded,
+        };
+      },
+
+      shouldClearForSilence(nowMs) {
+        if (!currentText || lastCaptionAtMs <= 0) return false;
+        const ts = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+        return ts - lastCaptionAtMs >= silenceClearMs;
+      },
+
+      reset() {
+        currentText = '';
+        currentIsFinal = false;
+        utteranceEnded = false;
+        lastCaptionAtMs = 0;
+      },
+    };
+  }
+
+  /**
    * 雙階段字幕渲染規劃（決策 4A + 5A）：
    * - Interim（暫定字）：平穩純白出字，不觸發 spiky/ripple 避免閃爍抖動
-   * - Final（確認字）：依詞級時間戳回查 5 秒聲學緩衝區，僅對 1~2 個焦點字套用 Demo 級強特效，其餘保持正常方正比例
+   * - Final（確認字）：依詞級時間戳回查 5 秒聲學緩衝區，搭配可調 triggerThreshold + minBurstRms 雙重門檻，
+   *   缺少可靠時間窗或尚未念到的未來字絕不誤套當下音量
    */
   function buildAsrCharPlan(frame, ringBuffer, avgRms, options) {
     if (!frame || typeof frame.text !== 'string') return [];
-    const clippedText = extractLatestPhrase(frame.text, 14);
-    if (!clippedText) return [];
 
     const cfg = options?.config || null;
     const animCfg = cfg?.animation || null;
     const cohCfg = cfg?.coordination || null;
+    const segThSec = cohCfg && typeof cohCfg.segTh === 'number' ? cohCfg.segTh : 0.25;
+
+    const extracted = extractCurrentUtterance(frame.text, frame.words, { maxLen: 14, segThSec });
+    const clippedText = extracted.text;
+    if (!clippedText) return [];
+
     const rulesList = Array.isArray(cfg?.rules) ? cfg.rules : [];
     const findRule = (id) => rulesList.find((r) => r && r.id === id) || null;
     const crackRule = findRule('crack');
@@ -123,14 +351,19 @@
     const sxMaxScale = sxRule && sxRule.on ? clamp((sxRule.outMax || 220) / 100, 1.0, 2.5) : 1.0;
     const emphWeight = weightRule && weightRule.on ? clamp(weightRule.outMax || 900, 500, 900) : 900;
     const sensitivity = clamp(
-      options?.sensitivity ?? animCfg?.sensitivity ?? 1.15,
+      options?.sensitivity ?? animCfg?.sensitivity ?? 1.0,
       0.5,
       2.2
     );
     const triggerThreshold = clamp(
-      options?.triggerThreshold ?? animCfg?.triggerThreshold ?? 1.45,
+      options?.triggerThreshold ?? animCfg?.triggerThreshold ?? 1.85,
       1.05,
       2.2
+    );
+    const minBurstRms = clamp(
+      options?.minBurstRms ?? animCfg?.minBurstRms ?? 0.16,
+      0.04,
+      0.45
     );
     const audioOffsetMs = clamp(
       options?.audioOffsetMs ?? animCfg?.audioOffsetMs ?? -80,
@@ -152,27 +385,21 @@
 
     const chars = Array.from(clippedText);
 
-    // 階段一：Interim 暫定字幕 — 最後 1~2 字即時吃最新音量微幅放大／變粗（不觸發尖刺防閃爍）
+    // 階段一：Interim 暫定字幕 — 保持平穩清晰，不觸發跳動或尖刺
     if (!frame.isFinal) {
-      const liveStats = ringBuffer ? ringBuffer.queryRecent(nowMs, 260) : null;
-      const liveRatio = liveStats ? (liveStats.peakRms / baseAvg) * sensitivity : 1;
-      const tailBoost = animEnabled ? clamp((liveRatio - 1.0) * 0.35 * gain, 0, 0.28) : 0;
-      return chars.map((ch, idx) => {
-        const isTail = idx >= chars.length - 2 && !/[，。！？、,.!?…\s]/.test(ch);
-        return {
-          ch,
-          idx,
-          sizeMul: isTail ? 1.0 + tailBoost : 0.96,
-          sx: 1.0,
-          weight: isTail && liveRatio > 1.15 ? Math.min(900, baseFontWeight + 200) : baseFontWeight,
-          yOff: isTail ? -tailBoost * 16 : 0,
-          rot: 0,
-          alpha: isTail ? 0.96 : 0.86,
-          blur: 0,
-          fx: 'none',
-          fxAmt: 0,
-        };
-      });
+      return chars.map((ch, idx) => ({
+        ch,
+        idx,
+        sizeMul: 0.98,
+        sx: 1.0,
+        weight: baseFontWeight,
+        yOff: 0,
+        rot: 0,
+        alpha: 0.9,
+        blur: 0,
+        fx: 'none',
+        fxAmt: 0,
+      }));
     }
 
     // 階段二：Final 確認字幕 — 依詞級時間戳回查聲學峰值
@@ -180,12 +407,16 @@
       typeof options?.streamStartEpochMs === 'number' && Number.isFinite(options.streamStartEpochMs)
         ? options.streamStartEpochMs
         : null;
+    const currentElapsedSec =
+      streamEpochMs !== null ? (nowMs - streamEpochMs + audioOffsetMs) / 1000 : null;
+    const neutralStats = { peakRms: baseAvg, avgRms: baseAvg, peakHighFreq: 0, sampleCount: 0 };
 
-    // 將 words 的時間區間對應到每個字元索引
+    // 將對齊後的 words 時間區間對應到每個字元索引；缺少樣本或尚未念到的字維持平靜，絕不誤套當下音量
     const charMetrics = new Array(chars.length).fill(null);
-    const words = Array.isArray(frame.words) ? frame.words : [];
+    const words = extracted.words;
+    const hasWordTimestamps = words.length > 0;
 
-    if (words.length > 0 && ringBuffer) {
+    if (hasWordTimestamps && ringBuffer) {
       let cursor = 0;
       for (let wIdx = 0; wIdx < words.length && cursor < chars.length; wIdx++) {
         const w = words[wIdx];
@@ -193,55 +424,77 @@
         const wChars = Array.from(w.word.trim());
         if (wChars.length === 0) continue;
 
-        let stats;
-        if (streamEpochMs !== null && typeof w.start === 'number' && typeof w.end === 'number') {
+        const hasValidTiming =
+          streamEpochMs !== null &&
+          typeof w.start === 'number' &&
+          typeof w.end === 'number' &&
+          Number.isFinite(w.start) &&
+          Number.isFinite(w.end);
+        const isFuture =
+          hasValidTiming && currentElapsedSec !== null && w.start > currentElapsedSec + 0.08;
+
+        let stats = neutralStats;
+        if (hasValidTiming && !isFuture) {
           const sMs = streamEpochMs + w.start * 1000 + audioOffsetMs;
           const eMs = streamEpochMs + Math.max(w.end, w.start + 0.12) * 1000 + audioOffsetMs + 160;
-          stats = ringBuffer.queryWindow(sMs, eMs);
-        }
-        if (!stats || stats.sampleCount === 0) {
-          stats = ringBuffer.queryRecent(nowMs, 750);
+          const queried = ringBuffer.queryWindow(sMs, eMs);
+          if (queried && queried.sampleCount > 0) {
+            stats = queried;
+          }
         }
 
-        const durationSec =
-          typeof w.start === 'number' && typeof w.end === 'number' ? Math.max(0, w.end - w.start) : 0;
+        const durationSec = hasValidTiming ? Math.max(0, w.end - w.start) : 0;
 
         for (let k = 0; k < wChars.length && cursor < chars.length; k++) {
-          charMetrics[cursor] = { stats, durationSec };
+          while (cursor < chars.length && /\s/.test(chars[cursor])) {
+            cursor += 1;
+          }
+          if (cursor >= chars.length) break;
+          charMetrics[cursor] = { stats, durationSec, isFuture };
           cursor += 1;
         }
       }
     }
 
-    const fallbackStats = ringBuffer
-      ? ringBuffer.queryRecent(nowMs, 750)
-      : { peakRms: baseAvg, avgRms: baseAvg, peakHighFreq: 0, sampleCount: 0 };
+    // 僅在完全沒有詞級時間戳（如無時間戳的本地 Whisper）時，才容許使用近期區間查詢
+    const fallbackStats =
+      !hasWordTimestamps && ringBuffer ? ringBuffer.queryRecent(nowMs, 750) : neutralStats;
 
     let peakCount = 0;
     let stretchCount = 0;
     let tenseCount = 0;
     return chars.map((ch, idx) => {
-      const entry = charMetrics[idx] || { stats: fallbackStats, durationSec: 0 };
+      const entry = charMetrics[idx] || { stats: fallbackStats, durationSec: 0, isFuture: false };
       const stats = entry.stats;
       const ratio = (stats.peakRms / baseAvg) * sensitivity;
       const isPunct = /[，。！？、,.!?…\s]/.test(ch);
 
-      const isPeak = animEnabled && !isPunct && ratio > triggerThreshold && peakCount < maxHighlights;
+      const isPeak =
+        animEnabled &&
+        !isPunct &&
+        !entry.isFuture &&
+        ratio > triggerThreshold &&
+        stats.peakRms >= minBurstRms &&
+        peakCount < maxHighlights;
       const isSustained =
         animEnabled &&
         !isPunct &&
+        !entry.isFuture &&
         !isPeak &&
         stretchCount < 1 &&
-        (entry.durationSec >= 0.45 || ratio > Math.max(1.15, triggerThreshold - 0.17));
+        (entry.durationSec >= 0.45 ||
+          (ratio > Math.max(1.25, triggerThreshold - 0.25) && stats.peakRms >= minBurstRms * 0.75));
       const isTense =
         animEnabled &&
         !isPunct &&
+        !entry.isFuture &&
         !isPeak &&
         !isSustained &&
         tenseCount < 1 &&
         stats.peakHighFreq > 0.5 &&
-        ratio > 1.12;
-      const isQuiet = ratio < 0.78;
+        ratio > 1.25 &&
+        stats.peakRms >= minBurstRms * 0.7;
+      const isQuiet = !entry.isFuture && stats.sampleCount > 0 && ratio < 0.78;
 
       if (isPeak) {
         peakCount += 1;
@@ -336,6 +589,8 @@
 
   const api = {
     extractLatestPhrase,
+    extractCurrentUtterance,
+    createAsrPhraseSegmenter,
     createAcousticRingBuffer,
     buildAsrCharPlan,
   };

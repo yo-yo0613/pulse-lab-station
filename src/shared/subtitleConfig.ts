@@ -73,6 +73,7 @@ export interface SubtitleConfig {
     scalePct: number;
     sensitivity: number;
     triggerThreshold: number;
+    minBurstRms: number;
     audioOffsetMs: number;
   };
   rules: SubtitleRule[];
@@ -166,8 +167,9 @@ export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = Object.freeze({
     durationMs: 565,
     intensityPct: 100,
     scalePct: 135,
-    sensitivity: 1.15,
-    triggerThreshold: 1.45,
+    sensitivity: 1.0,
+    triggerThreshold: 1.85,
+    minBurstRms: 0.16,
     audioOffsetMs: -80,
   }),
   rules: DEFAULT_RULES as SubtitleRule[],
@@ -193,6 +195,7 @@ export const FIELD_BOUNDS: Readonly<Record<string, FieldBound>> = Object.freeze(
   'animation.scalePct': { min: 100, max: 200, step: 5 },
   'animation.sensitivity': { min: 0.5, max: 2.2, step: 0.05 },
   'animation.triggerThreshold': { min: 1.05, max: 2.2, step: 0.05 },
+  'animation.minBurstRms': { min: 0.04, max: 0.45, step: 0.01 },
   'animation.audioOffsetMs': { min: -500, max: 500, step: 10 },
   'coordination.smooth': { min: 0, max: 1, step: 0.05 },
   'coordination.highlight': { min: 0, max: 6, step: 1 },
@@ -383,6 +386,7 @@ export function sanitizeConfig(raw: unknown): SubtitleConfig {
         def.animation.triggerThreshold,
         2
       ),
+      minBurstRms: clampField(a.minBurstRms, 'animation.minBurstRms', def.animation.minBurstRms, 2),
       audioOffsetMs,
     },
     rules: sanitizedRules,

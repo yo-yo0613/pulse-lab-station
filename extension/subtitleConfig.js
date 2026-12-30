@@ -1050,8 +1050,9 @@ var ShysSubtitleConfig = (function(exports) {
 			durationMs: 565,
 			intensityPct: 100,
 			scalePct: 135,
-			sensitivity: 1.15,
-			triggerThreshold: 1.45,
+			sensitivity: 1,
+			triggerThreshold: 1.85,
+			minBurstRms: .16,
 			audioOffsetMs: -80
 		}),
 		rules: DEFAULT_RULES,
@@ -1142,6 +1143,11 @@ var ShysSubtitleConfig = (function(exports) {
 			min: 1.05,
 			max: 2.2,
 			step: .05
+		},
+		"animation.minBurstRms": {
+			min: .04,
+			max: .45,
+			step: .01
 		},
 		"animation.audioOffsetMs": {
 			min: -500,
@@ -1276,6 +1282,7 @@ var ShysSubtitleConfig = (function(exports) {
 				scalePct: clampField(a.scalePct, "animation.scalePct", def.animation.scalePct, 0),
 				sensitivity: clampField(a.sensitivity, "animation.sensitivity", def.animation.sensitivity, 2),
 				triggerThreshold: clampField(a.triggerThreshold, "animation.triggerThreshold", def.animation.triggerThreshold, 2),
+				minBurstRms: clampField(a.minBurstRms, "animation.minBurstRms", def.animation.minBurstRms, 2),
 				audioOffsetMs
 			},
 			rules: sanitizedRules,
