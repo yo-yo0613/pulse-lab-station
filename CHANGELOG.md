@@ -2,6 +2,17 @@
 
 All notable changes to **See How You Speak (SHYS)** are documented in this file.
 
+## [1.3.3] - 2026-12-30
+
+### Added
+- **KORG nanoKONTROL2 MIDI 控制映射更新**（配音體驗 `/?mode=speak` 與官網 `/` 同步套用）：
+  - `CC 43 / 44`（Rewind / Fast Forward）翻書／翻卡片，選卡頁純翻卡且放開不重觸。
+  - `CC 41`（Play）執行噪音校正／重播範本與配音；`CC 45`（Record）開始／停止錄音。
+  - 第 5～8 組推桿（`CC 4–7`）控制音高、語速、回音與麥克風增益；`R5–R8`（`CC 68–71`）單項重設；`S5–S8 / M5–M8` 防誤觸攔截。
+  - 最右上第 8 軌旋鈕（`CC 23`）改為搖桿式網頁上下捲動（`58～69` 死區停止，嚴格上下邊界限制，拔除裝置／卸載自動停止 `rAF` 與清理 Listener）。
+  - 舊版 `localStorage`（`shys_midi_cc_map_v1`）自動遷移清除衝突保留 CC。
+- **MIDI TDD 自動化測試**：新增 5 項 Unit Test、1 項 Integration Test 與 2 項 Playwright E2E（[tests/e2e/midiControlMapping.spec.ts](tests/e2e/midiControlMapping.spec.ts)）。實體 nanoKONTROL2 標記為 **Pending Hardware Validation**。
+
 ## [1.3.2] - 2026-12-30
 
 ### Added

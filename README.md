@@ -30,7 +30,20 @@ npm run test:coverage    # 執行 Vitest 覆蓋率檢查
 npm run test:e2e         # 執行 Playwright E2E 測試
 ```
 
+## KORG nanoKONTROL2 MIDI 控制對照表（出廠預設 CC Mode）
+
+| 硬體元件 | MIDI CC | 對應功能（配音體驗 `/?mode=speak` & 官網 `/`） | 驗收狀態 |
+| :--- | :---: | :--- | :---: |
+| 倒轉 `◀◀` / 快轉 `▶▶` | `43` / `44` | 上一張／下一張卡片（選卡頁純翻卡，放開不重觸） | 自動化 PASS / **Pending Hardware Validation** |
+| 播放 `▶` / 錄音 `●` | `41` / `45` | `▶` 噪音校正／重播範本與配音；`●` 開始／停止錄音 | 自動化 PASS / **Pending Hardware Validation** |
+| 停止 `■` / `CYCLE` / `TRACK ◀▶` | `42` / `46` / `58,59` | 保留原返回／上下一步設定 | 自動化 PASS / **Pending Hardware Validation** |
+| 第 5～8 組滑桿（Fader 5–8） | `4, 5, 6, 7` | 音高（Pitch）、語速（Speed）、回音（Echo）、麥克風增益（Mic Gain） | 自動化 PASS / **Pending Hardware Validation** |
+| 第 5～8 組 `R` 按鍵 | `68, 69, 70, 71` | 單項重設該參數回預設值（`S/M` 鍵攔截防誤觸） | 自動化 PASS / **Pending Hardware Validation** |
+| 最右上旋鈕（Knob 8） | `23` | 搖桿式網頁上下捲動（`58～69` 死區停止，嚴格防上下溢出） | 自動化 PASS / **Pending Hardware Validation** |
+
 ## 已知限制與後續待確認項目
+
+- **實體 MIDI 控制器驗收（Pending Hardware Validation）**：所有 MIDI Unit / Integration / Playwright E2E 均以模擬 Web MIDI 驗證邏輯與 DOM 行為；展演前需接上實體 KORG nanoKONTROL2 實測按鍵、推桿、旋鈕手感與出廠 CC 編號。
 
 - **ASR 延遲**：Deepgram 串流受網路與語音端點判定影響，約有 0.3～0.8 秒物理延遲；本地 Whisper 分塊推論約 2.5～4 秒。
 - **YouTube CC 逐字同步**：YouTube 原生 CC DOM 不提供逐字時間戳，CC Mode 採保守語速近似推進。
