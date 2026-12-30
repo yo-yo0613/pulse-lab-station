@@ -24,7 +24,7 @@
   const acousticRing = Sync ? Sync.createAcousticRingBuffer(5000) : null;
   const asrSegmenter =
     Sync && typeof Sync.createAsrPhraseSegmenter === 'function'
-      ? Sync.createAsrPhraseSegmenter({ maxLen: 14, silenceClearMs: 2000 })
+      ? Sync.createAsrPhraseSegmenter({ maxPageUnits: 11.5, silenceClearMs: 2000 })
       : null;
   let spikeTriggeredAtMs = null;
   let asrActive = false;
@@ -441,7 +441,9 @@
     while (textEl.firstChild) {
       textEl.removeChild(textEl.firstChild);
     }
-    const chars = Array.from(text.length > 14 ? text.slice(-14) : text);
+    // 頁面已由 Paged Segmentation 切分（不再使用 slice(-14) 跑馬燈硬切；僅保留 40 字安全防爆上限）
+    const rawChars = Array.from(typeof text === 'string' ? text : '');
+    const chars = rawChars.length > 40 ? rawChars.slice(0, 40) : rawChars;
     charSpans = chars.map((ch) => {
       const span = document.createElement('span');
       span.className = 'ch';
@@ -491,10 +493,10 @@
       .filter(Boolean);
     const activeLine =
       typeof Core.extractActiveCcLine === 'function'
-        ? Core.extractActiveCcLine(segmentTexts, 14)
+        ? Core.extractActiveCcLine(segmentTexts, 11.5)
         : segmentTexts.join(' ').trim();
 
-    const diff = Core.diffCaptionUpdate(currentCaptionText, activeLine, 14);
+    const diff = Core.diffCaptionUpdate(currentCaptionText, activeLine, 11.5);
     if (diff.kind === 'noop') return;
     lastCaptionSource = 'cc';
     if (diff.kind === 'append') {
@@ -786,6 +788,14 @@
         },
         { passive: true }
       );
+      video.addEventListener(
+        'seeked',
+        () => {
+          if (asrSegmenter) asrSegmenter.reset();
+          clearCaptionOverlay();
+        },
+        { passive: true }
+      );
     }
 
     if (!video.paused) {
@@ -930,8 +940,8 @@
             kind: 'replace',
             text:
               Sync && typeof Sync.extractLatestPhrase === 'function'
-                ? Sync.extractLatestPhrase(msg.frame.text.trim(), 14)
-                : msg.frame.text.trim().slice(-14),
+                ? Sync.extractLatestPhrase(msg.frame.text.trim(), 11.5)
+                : msg.frame.text.trim(),
             words: Array.isArray(msg.frame.words) ? msg.frame.words : [],
             preservedPrefixLen: 0,
             utteranceEnded: Boolean(msg.frame.speechFinal || msg.frame.isFinal),

@@ -659,6 +659,46 @@ test.describe('YouTube Extension Local DOM Fixture', () => {
     });
     await page.waitForTimeout(120);
     expect(await readText()).toBe('那個抱抱抱');
+
+    // 4. Long unpunctuated continuous speech flips cleanly to page 2 (NO slice(-14) marquee!), and video seek resets page state
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void })
+        .__shysEmitRuntimeMsg;
+      const now = Date.now();
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        frame: {
+          mode: 'asr',
+          engine: 'deepgram',
+          text: '我真的不想再說第二遍了',
+          isFinal: false,
+          receivedAtMs: now,
+          words: [],
+        },
+      });
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        frame: {
+          mode: 'asr',
+          engine: 'deepgram',
+          text: '我真的不想再說第二遍了你到底',
+          isFinal: false,
+          receivedAtMs: now + 200,
+          words: [],
+        },
+      });
+    });
+    await page.waitForTimeout(120);
+    expect(await readText()).toBe('你到底');
+
+    // Video seek clears current page and resets page cursor cleanly
+    await page.evaluate(() => {
+      const video = document.querySelector('video');
+      video?.dispatchEvent(new Event('seeked'));
+    });
+    await page.waitForTimeout(120);
+    expect(await readText()).toBe('');
+
     expect(pageErrors).toEqual([]);
   });
 });

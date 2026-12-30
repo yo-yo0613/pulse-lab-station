@@ -34,12 +34,132 @@
     };
   }
 
+  function measureVisualUnits(text) {
+    if (typeof text !== 'string' || !text) return 0;
+    let units = 0;
+    const chars = Array.from(text);
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      if (/\s/.test(ch)) units += 0.35;
+      else if (/^[\u0020-\u007E]$/.test(ch)) units += 0.55;
+      else units += 1.0;
+    }
+    return Math.round(units * 100) / 100;
+  }
+
+  const CC_SOFT_PARTICLES = new Set(['了', '啊', '啦', '喔', '嘛', '呢', '吧']);
+
   /**
-   * 從 YouTube 雙行滾動 CC DOM（.ytp-caption-segment[]）只抽取當前活躍短句，
-   * 避免把上一句尾巴與下一句開頭硬黏在同一行。
+   * 將 YouTube CC 字幕正向整頁分頁（完全取代 slice(-14) 滑動跑馬燈）：
+   * 保護完整英文單字、依句末標點與候選逗號切分，並回傳非重疊頁面陣列。
    */
-  function extractActiveCcLine(segments, maxLength) {
-    const limit = typeof maxLength === 'number' && maxLength > 0 ? maxLength : 14;
+  function paginateCcLine(text, maxPageUnits) {
+    const limit =
+      typeof maxPageUnits === 'number' && Number.isFinite(maxPageUnits) && maxPageUnits >= 4
+        ? maxPageUnits
+        : 11.5;
+    const minCommaUnits = Math.min(5.0, limit * 0.45);
+    const trimmed = typeof text === 'string' ? text.trim() : '';
+    if (!trimmed) return [];
+
+    const tokens = [];
+    const re = /([A-Za-z0-9']+)|([。！？!?])|([，、；;,])|(\s+)|([^\sA-Za-z0-9'。！？!?，、；;,])/g;
+    let m;
+    while ((m = re.exec(trimmed)) !== null) {
+      if (m[1]) tokens.push({ text: m[1], kind: 'latin', units: measureVisualUnits(m[1]) });
+      else if (m[2]) tokens.push({ text: m[2], kind: 'terminal', units: 0.5 });
+      else if (m[3]) tokens.push({ text: m[3], kind: 'soft', units: 0.5 });
+      else if (m[4]) tokens.push({ text: ' ', kind: 'space', units: 0.35 });
+      else if (m[5]) tokens.push({ text: m[5], kind: 'cjk', units: 1.0 });
+    }
+
+    const pages = [];
+    let buf = [];
+    let bufUnits = 0;
+
+    const flush = () => {
+      const str = buf
+        .map((t) => t.text)
+        .join('')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (str) pages.push(str);
+      buf = [];
+      bufUnits = 0;
+    };
+
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.kind === 'terminal') {
+        flush();
+        continue;
+      }
+      if (tok.kind === 'soft') {
+        if (bufUnits >= minCommaUnits) flush();
+        else if (buf.length > 0) {
+          buf.push(tok);
+          bufUnits += tok.units;
+        }
+        continue;
+      }
+      if (tok.kind === 'space') {
+        if (buf.length === 0) continue;
+        const nextTok = tokens[i + 1];
+        if (
+          nextTok &&
+          nextTok.kind !== 'terminal' &&
+          nextTok.kind !== 'soft' &&
+          bufUnits + tok.units + nextTok.units > limit
+        ) {
+          flush();
+          continue;
+        }
+        buf.push(tok);
+        bufUnits += tok.units;
+        continue;
+      }
+      if (buf.length > 0 && bufUnits + tok.units > limit) {
+        let splitAfter = -1;
+        let scanUnits = 0;
+        for (let k = 0; k < buf.length; k++) {
+          scanUnits += buf[k].units;
+          if (
+            scanUnits >= Math.max(5.5, limit * 0.5) &&
+            (buf[k].kind === 'soft' || CC_SOFT_PARTICLES.has(buf[k].text))
+          ) {
+            splitAfter = k;
+          }
+        }
+        if (splitAfter >= 0 && splitAfter < buf.length - 1) {
+          const headStr = buf
+            .slice(0, splitAfter + 1)
+            .map((t) => t.text)
+            .join('')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (headStr) pages.push(headStr);
+          buf = buf.slice(splitAfter + 1).filter((t, idx) => !(idx === 0 && t.kind === 'space'));
+          bufUnits = buf.reduce((acc, t) => acc + t.units, 0);
+        } else {
+          flush();
+        }
+      }
+      buf.push(tok);
+      bufUnits += tok.units;
+    }
+    flush();
+    return pages;
+  }
+
+  /**
+   * 從 YouTube 雙行滾動 CC DOM（.ytp-caption-segment[]）只抽取當前活躍頁，
+   * 避免把上一句尾巴與下一句開頭硬黏在同一行或滑動硬砍。
+   */
+  function extractActiveCcLine(segments, maxPageUnits) {
+    const limit =
+      typeof maxPageUnits === 'number' && Number.isFinite(maxPageUnits) && maxPageUnits >= 4
+        ? maxPageUnits
+        : 11.5;
     if (!Array.isArray(segments) || segments.length === 0) return '';
     const cleaned = segments.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
     if (cleaned.length === 0) return '';
@@ -47,40 +167,40 @@
     let candidate = cleaned[cleaned.length - 1];
     if (cleaned.length >= 2) {
       const prev = cleaned[cleaned.length - 2];
-      const latestChars = Array.from(candidate);
+      const latestUnits = measureVisualUnits(candidate);
       const prevEndsSentence = /[。！？!?]$/.test(prev);
-      if (latestChars.length <= 2 && !prevEndsSentence) {
+      if (latestUnits <= 2 && !prevEndsSentence) {
         const joined = `${prev}${candidate}`;
-        if (Array.from(joined).length <= limit) {
+        if (measureVisualUnits(joined) <= limit) {
           candidate = joined;
         }
       }
     }
 
-    const clauses = candidate
-      .split(/[，。！？、；;,.!?]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const latestClause = clauses.length > 0 ? clauses[clauses.length - 1] : candidate;
-    const chars = Array.from(latestClause);
-    return chars.length > limit ? chars.slice(-limit).join('') : latestClause;
+    const pages = paginateCcLine(candidate, limit);
+    return pages.length > 0 ? pages[pages.length - 1] : '';
   }
 
   /**
    * 比對 YouTube CC 字幕更新是否屬於自動字幕往後追加（避免重置整行定格動畫）
    */
-  function diffCaptionUpdate(prevText, nextText, maxLength) {
-    const limit = maxLength || 28;
+  function diffCaptionUpdate(prevText, nextText, maxPageUnits) {
+    const limit =
+      typeof maxPageUnits === 'number' && Number.isFinite(maxPageUnits) && maxPageUnits >= 4
+        ? maxPageUnits
+        : 28;
     const prev = typeof prevText === 'string' ? prevText.trim() : '';
     const next = typeof nextText === 'string' ? nextText.trim() : '';
 
     if (!next) return { kind: 'clear', text: '', appended: '' };
     if (next === prev) return { kind: 'noop', text: prev, appended: '' };
-    if (prev && next.startsWith(prev) && next.length <= limit) {
+    if (prev && next.startsWith(prev) && measureVisualUnits(next) <= limit) {
       return { kind: 'append', text: next, appended: next.slice(prev.length) };
     }
-    const clipped = next.length > limit ? next.slice(-limit) : next;
-    return { kind: 'replace', text: clipped, appended: '' };
+    const pages = paginateCcLine(next, limit);
+    const paged = pages.length > 0 ? pages[pages.length - 1] : next;
+    if (paged === prev) return { kind: 'noop', text: prev, appended: '' };
+    return { kind: 'replace', text: paged, appended: '' };
   }
 
   /**
@@ -132,6 +252,8 @@
   const api = {
     clamp,
     createSelfNormalizer,
+    measureVisualUnits,
+    paginateCcLine,
     extractActiveCcLine,
     diffCaptionUpdate,
     evaluateSpikeEnvelope,
