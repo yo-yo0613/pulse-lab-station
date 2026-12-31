@@ -1,5 +1,12 @@
 import { hexToRgb, sanitizeConfig, type SubtitleConfig } from './subtitleConfig';
-import { computeBaselineOffsetPx, computeNoOverlapAdvancePx, findRuleById } from './subtitleRules';
+import {
+  computeBaselineOffsetPx,
+  computeCharAdvancePx,
+  findRuleById,
+  isLatinOrAsciiChar,
+  measureCharVisualUnits,
+  measureTextVisualUnits,
+} from './subtitleRules';
 import {
   drawBulgeGlyph,
   drawLiquifyGlyph,
@@ -149,10 +156,23 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
       isDemo ? maxFontPx : Math.min(maxFontPx, Math.round(58 * fontScale))
     );
     const ml = animEnabled ? Math.max(0, st.ml || 0) : 0;
-    const w =
-      st.ch === ' '
-        ? sz * 0.35
-        : computeNoOverlapAdvancePx(sz, effectiveSx, effectiveFx, letterGap, coh.noOv);
+    let measuredW: number | null = null;
+    if (st.ch !== ' ' && isLatinOrAsciiChar(st.ch) && typeof ctx.measureText === 'function') {
+      ctx.font = `${st.weight} ${sz}px ${fontFamily}`;
+      const metrics = ctx.measureText(st.ch);
+      if (metrics && typeof metrics.width === 'number' && metrics.width > 2) {
+        measuredW = metrics.width;
+      }
+    }
+    const w = computeCharAdvancePx(
+      st.ch,
+      sz,
+      effectiveSx,
+      effectiveFx,
+      letterGap,
+      coh.noOv,
+      measuredW
+    );
     return { st, sz, w, ml, effectiveSx, effectiveFx };
   });
 
@@ -360,6 +380,9 @@ export const ShysSubtitleRendererApi = {
   drawRippleGlyph,
   drawBulgeGlyph,
   drawLiquifyGlyph,
+  computeCharAdvancePx,
+  measureCharVisualUnits,
+  measureTextVisualUnits,
   renderSubtitleFrame,
 };
 

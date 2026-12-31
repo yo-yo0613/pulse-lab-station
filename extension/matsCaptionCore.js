@@ -54,6 +54,13 @@
    * 保護完整英文單字、依句末標點與候選逗號切分，並回傳非重疊頁面陣列。
    */
   function paginateCcLine(text, maxPageUnits) {
+    // 若已載入共用分頁核心 ShysAcousticSync，直接委派以確保 CC 與 ASR 分頁規則 100% 一致
+    if (
+      globalScope.ShysAcousticSync &&
+      typeof globalScope.ShysAcousticSync.paginatePlainText === 'function'
+    ) {
+      return globalScope.ShysAcousticSync.paginatePlainText(text, maxPageUnits);
+    }
     const limit =
       typeof maxPageUnits === 'number' && Number.isFinite(maxPageUnits) && maxPageUnits >= 4
         ? maxPageUnits

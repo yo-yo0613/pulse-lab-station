@@ -9,6 +9,7 @@
   let silentGainNode = null;
   let asrAdapter = null;
   let activeTabId = null;
+  let activeGenerationId = 0;
   let lastAcousticSentAt = 0;
 
   function sendRuntimeMsg(payload) {
@@ -102,6 +103,7 @@
       sendRuntimeMsg({
         type: 'SHYS_ASR_ACOUSTIC',
         tabId: activeTabId,
+        generationId: activeGenerationId,
         rms,
         timestampMs: Date.now(),
       });
@@ -113,9 +115,14 @@
     }
   }
 
-  async function startCapture({ tabId, streamId, asrConfig }) {
+  async function startCapture({ tabId, streamId, asrConfig, generationId }) {
     await cleanupCapture();
     activeTabId = tabId;
+    const captureGenId =
+      typeof generationId === 'number' && Number.isFinite(generationId) && generationId > 0
+        ? generationId
+        : activeGenerationId + 1;
+    activeGenerationId = captureGenId;
 
     try {
       activeStream = await navigator.mediaDevices.getUserMedia({
@@ -209,10 +216,22 @@
           chunkSeconds: 2.5,
           transcribeFn,
           onCaption: (frame) => {
-            sendRuntimeMsg({ type: 'SHYS_ASR_CAPTION', tabId: activeTabId, frame });
+            if (captureGenId !== activeGenerationId) return;
+            sendRuntimeMsg({
+              type: 'SHYS_ASR_CAPTION',
+              tabId: activeTabId,
+              generationId: captureGenId,
+              frame: { ...frame, generationId: captureGenId },
+            });
           },
           onStatus: (status) => {
-            sendRuntimeMsg({ type: 'SHYS_ASR_STATUS', tabId: activeTabId, status });
+            if (captureGenId !== activeGenerationId) return;
+            sendRuntimeMsg({
+              type: 'SHYS_ASR_STATUS',
+              tabId: activeTabId,
+              generationId: captureGenId,
+              status: { ...status, generationId: captureGenId },
+            });
           },
         });
         asrAdapter.start();
@@ -250,11 +269,13 @@
       sendRuntimeMsg({
         type: 'SHYS_ASR_STATUS',
         tabId: activeTabId,
+        generationId: captureGenId,
         status: {
           ok: true,
           code: 'CAPTURE_ACTIVE',
           unmutedPlayback: true,
           streamStartEpochMs,
+          generationId: captureGenId,
           engine: asrAdapter ? asrAdapter.engine : 'none',
         },
       });

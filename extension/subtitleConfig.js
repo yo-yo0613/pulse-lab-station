@@ -963,7 +963,7 @@ var ShysSubtitleConfig = (function(exports) {
 		return (maxFontSizePx - charFontSizePx) * .5 * clampNum(bm, 0, 1, .8);
 	}
 	/**
-	* 共用防重疊字寬計算（coh.noOv + coh.space）
+	* 共用防重疊字寬計算（coh.noOv + coh.space）— 全形字元基準
 	*/
 	function computeNoOverlapAdvancePx(sizePx, scaleX, fx, letterSpacingPx, noOv) {
 		const baseWidth = sizePx * scaleX;

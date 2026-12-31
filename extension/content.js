@@ -26,6 +26,12 @@
     Sync && typeof Sync.createAsrPhraseSegmenter === 'function'
       ? Sync.createAsrPhraseSegmenter({ maxPageUnits: 11.5, silenceClearMs: 2000 })
       : null;
+  const asrStreamController =
+    Sync && typeof Sync.createSubtitleStreamController === 'function'
+      ? Sync.createSubtitleStreamController({ lookaheadMs: 150, silenceClearMs: 2800 })
+      : null;
+  let lastAsrFrameRef = null;
+  globalThis.__SHYS_STREAM_METRICS__ = () => (asrStreamController ? asrStreamController.getMetrics() : null);
   let spikeTriggeredAtMs = null;
   let asrActive = false;
   let asrAcceptingCaptions = true;
@@ -576,16 +582,17 @@
         spikeTriggeredAtMs = null;
       }
 
-      if (
-        asrActive &&
-        lastCaptionSource === 'asr' &&
-        asrSegmenter &&
-        videoEl &&
-        !videoEl.paused &&
-        now > manualBurstUntil &&
-        asrSegmenter.shouldClearForSilence(Date.now())
-      ) {
-        clearCaptionOverlay('asr');
+      if (asrActive && lastCaptionSource === 'asr' && now > manualBurstUntil) {
+        if (asrStreamController) {
+          const tickRes = asrStreamController.tick(Date.now());
+          if (tickRes.kind === 'clear') {
+            clearCaptionOverlay('asr');
+          } else if (tickRes.kind === 'replace' && tickRes.text) {
+            applyAsrSegmentResult(tickRes, lastAsrFrameRef || { isFinal: true, receivedAtMs: Date.now() });
+          }
+        } else if (asrSegmenter && videoEl && !videoEl.paused && asrSegmenter.shouldClearForSilence(Date.now())) {
+          clearCaptionOverlay('asr');
+        }
       }
 
       if (matsEnabled && videoEl && charStates.length > 0) {
@@ -785,6 +792,76 @@
         'play',
         () => {
           ensureAudioConnected(video);
+          if (asrStreamController) {
+            asrStreamController.setPlaybackState({
+              paused: false,
+              buffering: video.readyState < 3,
+              playbackRate: video.playbackRate || 1,
+              nowMs: Date.now(),
+            });
+          }
+        },
+        { passive: true }
+      );
+      video.addEventListener(
+        'pause',
+        () => {
+          if (asrStreamController) {
+            asrStreamController.setPlaybackState({ paused: true, nowMs: Date.now() });
+          }
+        },
+        { passive: true }
+      );
+      video.addEventListener(
+        'waiting',
+        () => {
+          if (asrStreamController) {
+            asrStreamController.setPlaybackState({ buffering: true, nowMs: Date.now() });
+          }
+        },
+        { passive: true }
+      );
+      video.addEventListener(
+        'stalled',
+        () => {
+          if (asrStreamController) {
+            asrStreamController.setPlaybackState({ buffering: true, nowMs: Date.now() });
+          }
+        },
+        { passive: true }
+      );
+      video.addEventListener(
+        'playing',
+        () => {
+          if (asrStreamController) {
+            asrStreamController.setPlaybackState({
+              paused: false,
+              buffering: false,
+              playbackRate: video.playbackRate || 1,
+              nowMs: Date.now(),
+            });
+          }
+        },
+        { passive: true }
+      );
+      video.addEventListener(
+        'canplay',
+        () => {
+          if (asrStreamController) {
+            asrStreamController.setPlaybackState({ buffering: false, nowMs: Date.now() });
+          }
+        },
+        { passive: true }
+      );
+      video.addEventListener(
+        'ratechange',
+        () => {
+          if (asrStreamController) {
+            asrStreamController.setPlaybackState({
+              playbackRate: video.playbackRate || 1,
+              nowMs: Date.now(),
+            });
+          }
         },
         { passive: true }
       );
@@ -792,6 +869,7 @@
         'seeked',
         () => {
           if (asrSegmenter) asrSegmenter.reset();
+          if (asrStreamController) asrStreamController.bumpGeneration('seek');
           clearCaptionOverlay();
         },
         { passive: true }
@@ -843,6 +921,57 @@
     }
   });
 
+  function applyAsrSegmentResult(seg, sourceFrame) {
+    if (!seg || seg.kind === 'noop' || !seg.text) return;
+    const prevStates = charStates.slice();
+    lastCaptionSource = 'asr';
+    currentCaptionText = seg.text;
+    rebuildCharSpans(currentCaptionText);
+
+    if (Sync && acousticRing) {
+      const baseFrame = sourceFrame || { isFinal: true, receivedAtMs: Date.now() };
+      const segmentedFrame = {
+        ...baseFrame,
+        text: seg.text,
+        words: seg.words,
+      };
+      const plan = Sync.buildAsrCharPlan(segmentedFrame, acousticRing, selfNormalizer.getAverage(), {
+        sensitivity,
+        dramaMode,
+        streamStartEpochMs: asrStreamStartEpochMs,
+        config: activeConfig,
+      });
+      const now = performance.now();
+      if (typeof Sync.mergeAsrCharStates === 'function') {
+        const merged = Sync.mergeAsrCharStates(
+          prevStates,
+          plan,
+          seg.preservedPrefixLen,
+          now,
+          Boolean(baseFrame.isFinal)
+        );
+        for (let i = 0; i < Math.min(charStates.length, merged.length); i++) {
+          const m = merged[i];
+          const st = charStates[i];
+          st.locked = m.locked;
+          st.bornAt = m.bornAt;
+          st.sizeMul = m.sizeMul;
+          st.sx = m.sx;
+          st.weight = m.weight;
+          st.yOff = m.yOff;
+          st.rot = m.rot;
+          st.alpha = m.alpha;
+          st.blur = m.blur;
+          st.fx = m.fx;
+          st.fxAmt = m.fxAmt;
+          if (m.fx === 'spiky' && (!prevStates[i] || prevStates[i].fx !== 'spiky')) {
+            spikeTriggeredAtMs = now;
+          }
+        }
+      }
+    }
+  }
+
   // 接收來自 Side Panel / Offscreen / Service Worker 的預覽測試、ASR 狀態、聲學指標與字幕幀（不影響既有 CC Mode）
   globalThis.chrome?.runtime?.onMessage?.addListener((msg) => {
     if (!msg || typeof msg.type !== 'string') return;
@@ -891,6 +1020,11 @@
         asrStreamStartEpochMs = msg.status.streamStartEpochMs || Date.now();
         if (acousticRing) acousticRing.reset();
         selfNormalizer.reset();
+        if (asrStreamController) {
+          asrStreamController.reset();
+          const genId = msg.generationId || msg.status.generationId;
+          if (typeof genId === 'number') asrStreamController.setGenerationId(genId);
+        }
         clearCaptionOverlay('asr');
         if (asrStatusBadgeEl) {
           asrStatusBadgeEl.textContent = 'AI 聆聽中';
@@ -934,89 +1068,35 @@
       if (hasCc) return;
 
       const segThSec = activeConfig?.coordination?.segTh ?? 0.25;
-      const seg = asrSegmenter
-        ? asrSegmenter.ingest(msg.frame, { segThSec })
-        : {
-            kind: 'replace',
-            text:
-              Sync && typeof Sync.extractLatestPhrase === 'function'
-                ? Sync.extractLatestPhrase(msg.frame.text.trim(), 11.5)
-                : msg.frame.text.trim(),
-            words: Array.isArray(msg.frame.words) ? msg.frame.words : [],
-            preservedPrefixLen: 0,
-            utteranceEnded: Boolean(msg.frame.speechFinal || msg.frame.isFinal),
-          };
+      const incomingFrame = {
+        ...msg.frame,
+        generationId:
+          typeof msg.frame.generationId === 'number'
+            ? msg.frame.generationId
+            : typeof msg.generationId === 'number'
+              ? msg.generationId
+              : undefined,
+      };
+      lastAsrFrameRef = incomingFrame;
+      const seg = asrStreamController
+        ? asrStreamController.ingest(incomingFrame, {
+            segThSec,
+            streamStartEpochMs: asrStreamStartEpochMs,
+          })
+        : asrSegmenter
+          ? asrSegmenter.ingest(incomingFrame, { segThSec })
+          : {
+              kind: 'replace',
+              text:
+                Sync && typeof Sync.extractLatestPhrase === 'function'
+                  ? Sync.extractLatestPhrase(msg.frame.text.trim(), 11.5)
+                  : msg.frame.text.trim(),
+              words: Array.isArray(msg.frame.words) ? msg.frame.words : [],
+              preservedPrefixLen: 0,
+              utteranceEnded: Boolean(msg.frame.speechFinal || msg.frame.isFinal),
+            };
 
-      if (seg.kind === 'noop' || !seg.text) return;
-
-      const prevStates = charStates.slice();
-      lastCaptionSource = 'asr';
-      currentCaptionText = seg.text;
-      rebuildCharSpans(currentCaptionText);
-
-      // 套用 5 秒聲學緩衝回查＋雙階段（Interim 平穩 / Final 爆裂）計畫，並嚴格保留前綴字 bornAt 防重播
-      if (Sync && acousticRing) {
-        const segmentedFrame = {
-          ...msg.frame,
-          text: seg.text,
-          words: seg.words,
-        };
-        const plan = Sync.buildAsrCharPlan(segmentedFrame, acousticRing, selfNormalizer.getAverage(), {
-          sensitivity,
-          dramaMode,
-          streamStartEpochMs: asrStreamStartEpochMs,
-          config: activeConfig,
-        });
-        const now = performance.now();
-        if (typeof Sync.mergeAsrCharStates === 'function') {
-          const merged = Sync.mergeAsrCharStates(
-            prevStates,
-            plan,
-            seg.preservedPrefixLen,
-            now,
-            Boolean(msg.frame.isFinal)
-          );
-          for (let i = 0; i < Math.min(charStates.length, merged.length); i++) {
-            const m = merged[i];
-            const st = charStates[i];
-            st.locked = m.locked;
-            st.bornAt = m.bornAt;
-            st.sizeMul = m.sizeMul;
-            st.sx = m.sx;
-            st.weight = m.weight;
-            st.yOff = m.yOff;
-            st.rot = m.rot;
-            st.alpha = m.alpha;
-            st.blur = m.blur;
-            st.fx = m.fx;
-            st.fxAmt = m.fxAmt;
-            if (m.fx === 'spiky' && (!prevStates[i] || prevStates[i].fx !== 'spiky')) {
-              spikeTriggeredAtMs = now;
-            }
-          }
-        } else {
-          for (let i = 0; i < Math.min(charStates.length, plan.length); i++) {
-            const p = plan[i];
-            const st = charStates[i];
-            const prev = i < seg.preservedPrefixLen ? prevStates[i] : null;
-            const keepBornAt = prev && prev.ch === st.ch && typeof prev.bornAt === 'number';
-            st.locked = Boolean(msg.frame.isFinal);
-            st.bornAt = keepBornAt ? prev.bornAt : now;
-            st.sizeMul = p.sizeMul;
-            st.sx = p.sx;
-            st.weight = p.weight;
-            st.yOff = p.yOff;
-            st.rot = p.rot;
-            st.alpha = p.alpha;
-            st.blur = p.blur;
-            st.fx = p.fx;
-            st.fxAmt = p.fxAmt;
-            if (p.fx === 'spiky') {
-              spikeTriggeredAtMs = now;
-            }
-          }
-        }
-      }
+      applyAsrSegmentResult(seg, incomingFrame);
     }
   });
 
@@ -1025,6 +1105,7 @@
     lastCaptionSource = 'none';
     selfNormalizer.reset();
     if (asrSegmenter) asrSegmenter.reset();
+    if (asrStreamController) asrStreamController.bumpGeneration('navigate');
     spikeTriggeredAtMs = null;
     rebuildCharSpans('');
     window.setTimeout(initForPlayer, 450);

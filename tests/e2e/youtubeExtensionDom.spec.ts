@@ -699,6 +699,114 @@ test.describe('YouTube Extension Local DOM Fixture', () => {
     await page.waitForTimeout(120);
     expect(await readText()).toBe('');
 
+    // 5. v1.3.4: Multi-page ASR burst plays Page 1 first (never skips to Page 3), stale generation packet is dropped, and English typography renders tight proportional Latin width
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void })
+        .__shysEmitRuntimeMsg;
+      const now = Date.now();
+      emit({
+        type: 'SHYS_ASR_STATUS',
+        generationId: 5,
+        status: { ok: true, code: 'CAPTURE_ACTIVE', generationId: 5, streamStartEpochMs: now },
+      });
+      // Stale generation packet (generationId: 2 < 5) must be ignored
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        generationId: 2,
+        frame: {
+          mode: 'asr',
+          engine: 'deepgram',
+          text: '過期世代字幕不該出現',
+          isFinal: true,
+          speechFinal: true,
+          generationId: 2,
+          receivedAtMs: now + 10,
+          words: [],
+        },
+      });
+      // Multi-page burst with valid generationId: 5 -> must show Page 1 first, NOT skip to Page 3
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        generationId: 5,
+        frame: {
+          mode: 'asr',
+          engine: 'deepgram',
+          text: '第一頁字幕內容，第二頁字幕內容，第三頁字幕內容。',
+          isFinal: true,
+          speechFinal: true,
+          generationId: 5,
+          receivedAtMs: now + 40,
+          words: [],
+        },
+      });
+    });
+    await page.waitForTimeout(150);
+    const firstBurstPage = await readText();
+    expect(firstBurstPage).toContain('第一頁');
+    expect(firstBurstPage).not.toContain('第三頁');
+
+    const metrics = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __SHYS_STREAM_METRICS__?: () => { stalePacketsDropped: number };
+        }
+      ).__SHYS_STREAM_METRICS__?.()
+    );
+    expect(metrics?.stalePacketsDropped).toBeGreaterThanOrEqual(1);
+
+    // English phrase renders intact without splitting "a software" from "engineer" and with tight Latin canvas ink width
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void })
+        .__shysEmitRuntimeMsg;
+      const now = Date.now();
+      emit({
+        type: 'SHYS_ASR_STATUS',
+        generationId: 6,
+        status: { ok: true, code: 'CAPTURE_ACTIVE', generationId: 6, streamStartEpochMs: now },
+      });
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        generationId: 6,
+        frame: {
+          mode: 'asr',
+          engine: 'deepgram',
+          text: 'a software engineer',
+          isFinal: true,
+          speechFinal: true,
+          generationId: 6,
+          receivedAtMs: now + 20,
+          words: [],
+        },
+      });
+    });
+    await page.waitForTimeout(180);
+    expect(await readText()).toBe('a\u00A0software\u00A0engineer');
+
+    const englishInkWidth = await page.evaluate(() => {
+      const canvas = document
+        .getElementById('mats-yt-host')
+        ?.shadowRoot?.querySelector('canvas.mats-canvas') as HTMLCanvasElement | null;
+      if (!canvas) return 0;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return 0;
+      const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      let minX = width;
+      let maxX = 0;
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const idx = (y * width + x) * 4;
+          if (data[idx + 3] > 25) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+          }
+        }
+      }
+      return maxX > minX ? (maxX - minX) / (window.devicePixelRatio || 1) : 0;
+    });
+    // 19 chars of "a software engineer" at proportional Latin width should be clearly narrower than 19 full CJK squares (~850px)
+    expect(englishInkWidth).toBeGreaterThan(120);
+    expect(englishInkWidth).toBeLessThan(650);
+
     expect(pageErrors).toEqual([]);
   });
 });

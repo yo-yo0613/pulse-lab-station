@@ -75,11 +75,11 @@ describe('extension/service_worker.js tabCapture lifecycle regression', () => {
     const ctrl = ServiceWorkerMod.createCaptureController(chromeApi);
 
     const first = await ctrl.startCaptureForTab(101, { engine: 'deepgram' });
-    expect(first).toEqual({ ok: true, tabId: 101 });
+    expect(first).toMatchObject({ ok: true, tabId: 101 });
 
     // Re-starting capture on the same tab must stop/close previous stream first instead of throwing
     const second = await ctrl.startCaptureForTab(101, { engine: 'deepgram' });
-    expect(second).toEqual({ ok: true, tabId: 101 });
+    expect(second).toMatchObject({ ok: true, tabId: 101 });
     expect(chromeApi.offscreen.closeDocument).toHaveBeenCalledTimes(1);
     expect(ctrl.getActiveTabId()).toBe(101);
   });
@@ -107,7 +107,7 @@ describe('extension/service_worker.js tabCapture lifecycle regression', () => {
     stale.setCapturedTabStream(77);
     const ctrlA = ServiceWorkerMod.createCaptureController(stale.chromeApi);
     const res = await ctrlA.startCaptureForTab(77, { engine: 'auto' });
-    expect(res).toEqual({ ok: true, tabId: 77 });
+    expect(res).toMatchObject({ ok: true, tabId: 77 });
 
     // Case B: External lock never releases -> MUST NOT swallow or hide error
     const locked = createMockChromeApi({ externalActiveStreamLocked: true });
@@ -146,7 +146,7 @@ describe('extension/service_worker.js tabCapture lifecycle regression', () => {
 
     // Pre-acquired streamId from Popup user gesture bypasses redundant getMediaStreamId call
     const ok = await ctrl.startCaptureForTab(55, { engine: 'deepgram' }, 'popup-gesture-stream-55');
-    expect(ok).toEqual({ ok: true, tabId: 55 });
+    expect(ok).toMatchObject({ ok: true, tabId: 55 });
     expect(chromeApi.tabCapture.getMediaStreamId).not.toHaveBeenCalled();
 
     // Stop -> restart with fresh pre-acquired streamId works cleanly
@@ -156,7 +156,7 @@ describe('extension/service_worker.js tabCapture lifecycle regression', () => {
       { engine: 'deepgram' },
       'popup-gesture-stream-55-v2'
     );
-    expect(ok2).toEqual({ ok: true, tabId: 55 });
+    expect(ok2).toMatchObject({ ok: true, tabId: 55 });
 
     // activeTab permission error must surface immediately without retrying or masking
     const uninvoked = createMockChromeApi();

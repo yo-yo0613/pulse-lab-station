@@ -939,13 +939,54 @@ var ShysSubtitleRenderer = (function(exports) {
 		return (maxFontSizePx - charFontSizePx) * .5 * clampNum(bm, 0, 1, .8);
 	}
 	/**
-	* 共用防重疊字寬計算（coh.noOv + coh.space）
+	* 共用防重疊字寬計算（coh.noOv + coh.space）— 全形字元基準
 	*/
 	function computeNoOverlapAdvancePx(sizePx, scaleX, fx, letterSpacingPx, noOv) {
 		const baseWidth = sizePx * scaleX;
 		if (!noOv) return Math.max(8, baseWidth + letterSpacingPx);
 		const fxPadding = fx === "spiky" ? sizePx * .42 : fx === "bulge" ? sizePx * .14 : 0;
 		return Math.max(8, baseWidth + fxPadding + Math.max(0, letterSpacingPx));
+	}
+	var NARROW_LATIN_RE = /^[ilI1|.,!':;()[\]{}/\\`-]$/;
+	var WIDE_LATIN_RE = /^[mwMW@%&#]$/;
+	function isLatinOrAsciiChar(ch) {
+		return typeof ch === "string" && ch.length === 1 && /^[\u0020-\u007E]$/.test(ch);
+	}
+	/**
+	* 統一字元視覺寬度單位（分頁與渲染共用同一套中英文比例）：
+	* - 空白 = 0.46；窄拉丁 = 0.34；寬拉丁 = 0.72；一般拉丁 = 0.56；全形中文 = 1.0
+	*/
+	function measureCharVisualUnits(ch) {
+		if (!ch) return 0;
+		if (/\s/.test(ch)) return .46;
+		if (isLatinOrAsciiChar(ch)) {
+			if (NARROW_LATIN_RE.test(ch)) return .34;
+			if (WIDE_LATIN_RE.test(ch)) return .72;
+			return .56;
+		}
+		return 1;
+	}
+	function measureTextVisualUnits(text) {
+		if (typeof text !== "string" || !text) return 0;
+		let units = 0;
+		for (const ch of Array.from(text)) units += measureCharVisualUnits(ch);
+		return Math.round(units * 100) / 100;
+	}
+	/**
+	* 中英文差異化實際字形前進寬度：
+	* - 中文（非 ASCII）：100% 維持既有 computeNoOverlapAdvancePx 行為，不影響既有 39 項規則
+	* - 空白字元：固定明確字間距（sizePx * 0.46），確保明顯寬於英文詞內字距
+	* - 拉丁／英數字元：優先採用 Canvas 實測字寬（fallback 為比例字寬），搭配緊密字內 kerning，
+	*   僅在該字母觸發 spiky/bulge 時局部補償防重疊空間
+	*/
+	function computeCharAdvancePx(ch, sizePx, scaleX, fx, letterSpacingPx, noOv, measuredGlyphWidthPx) {
+		if (/\s/.test(ch)) return Math.max(6, sizePx * .46);
+		if (!isLatinOrAsciiChar(ch)) return computeNoOverlapAdvancePx(sizePx, scaleX, fx, letterSpacingPx, noOv);
+		const baseWidth = (typeof measuredGlyphWidthPx === "number" && Number.isFinite(measuredGlyphWidthPx) && measuredGlyphWidthPx > 2 ? clampNum(measuredGlyphWidthPx, sizePx * .24, sizePx * 1.15, sizePx * measureCharVisualUnits(ch)) : sizePx * measureCharVisualUnits(ch)) * scaleX;
+		const latinGap = letterSpacingPx < 0 ? Math.max(-2, letterSpacingPx * .25) : Math.min(1.5, letterSpacingPx * .2);
+		if (!noOv) return Math.max(5, baseWidth + latinGap);
+		const fxPadding = fx === "spiky" ? sizePx * .34 : fx === "bulge" ? sizePx * .12 : 0;
+		return Math.max(5, baseWidth + fxPadding + Math.max(0, latinGap));
 	}
 	Object.freeze({
 		activeConfig: "shysSubtitleConfig",
@@ -1631,10 +1672,16 @@ var ShysSubtitleRenderer = (function(exports) {
 			const effectiveFx = animEnabled ? st.fx === "spiky" && !crackRule.on ? "none" : st.fx : "none";
 			const sz = shysClamp(Math.round(baseSize * effectiveSizeMul), minFontPx, isDemo ? maxFontPx : Math.min(maxFontPx, Math.round(58 * fontScale)));
 			const ml = animEnabled ? Math.max(0, st.ml || 0) : 0;
+			let measuredW = null;
+			if (st.ch !== " " && isLatinOrAsciiChar(st.ch) && typeof ctx.measureText === "function") {
+				ctx.font = `${st.weight} ${sz}px ${fontFamily}`;
+				const metrics = ctx.measureText(st.ch);
+				if (metrics && typeof metrics.width === "number" && metrics.width > 2) measuredW = metrics.width;
+			}
 			return {
 				st,
 				sz,
-				w: st.ch === " " ? sz * .35 : computeNoOverlapAdvancePx(sz, effectiveSx, effectiveFx, letterGap, coh.noOv),
+				w: computeCharAdvancePx(st.ch, sz, effectiveSx, effectiveFx, letterGap, coh.noOv, measuredW),
 				ml,
 				effectiveSx,
 				effectiveFx
@@ -1772,6 +1819,9 @@ var ShysSubtitleRenderer = (function(exports) {
 		drawRippleGlyph,
 		drawBulgeGlyph,
 		drawLiquifyGlyph,
+		computeCharAdvancePx,
+		measureCharVisualUnits,
+		measureTextVisualUnits,
 		renderSubtitleFrame
 	};
 	//#endregion

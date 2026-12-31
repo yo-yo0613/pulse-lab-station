@@ -6,6 +6,7 @@
   function createCaptureController(chromeApi) {
     let activeCapturedTabId = null;
     let inFlightStart = null;
+    let captureGenerationId = 0;
 
     async function hasOffscreenDocument() {
       if (typeof chromeApi.offscreen?.hasDocument === 'function') {
@@ -66,13 +67,16 @@
       if (current !== null && typeof tabId === 'number' && tabId !== current) return;
       const targetTabToNotify = typeof tabId === 'number' ? tabId : current;
       activeCapturedTabId = null;
+      captureGenerationId += 1;
+      const stopGenId = captureGenerationId;
       await closeOffscreenDocumentIfAny();
       if (typeof targetTabToNotify === 'number' && chromeApi.tabs?.sendMessage) {
         chromeApi.tabs
           .sendMessage(targetTabToNotify, {
             type: 'SHYS_ASR_STATUS',
             tabId: targetTabToNotify,
-            status: { ok: true, code: 'CAPTURE_STOPPED' },
+            generationId: stopGenId,
+            status: { ok: true, code: 'CAPTURE_STOPPED', generationId: stopGenId },
           })
           .catch(() => {});
       }
@@ -131,15 +135,18 @@
 
         await ensureOffscreenDocument();
         activeCapturedTabId = tabId;
+        captureGenerationId += 1;
+        const generationId = captureGenerationId;
 
         await chromeApi.runtime.sendMessage({
           type: 'SHYS_OFFSCREEN_START_CAPTURE',
           tabId,
           streamId,
+          generationId,
           asrConfig: asrConfig || {},
         });
 
-        return { ok: true, tabId };
+        return { ok: true, tabId, generationId };
       })();
 
       inFlightStart = task;
@@ -158,11 +165,16 @@
       if (tabId === activeCapturedTabId) activeCapturedTabId = null;
     }
 
+    function getGenerationId() {
+      return captureGenerationId;
+    }
+
     return {
       syncStateFromOffscreen,
       stopCaptureForTab,
       startCaptureForTab,
       getActiveTabId,
+      getGenerationId,
       clearActiveTabIfMatches,
     };
   }

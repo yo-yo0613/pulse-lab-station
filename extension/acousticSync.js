@@ -101,21 +101,30 @@
     return out;
   }
 
+  const NARROW_LATIN_RE = /^[ilI1|.,!':;()[\]{}/\\`-]$/;
+  const WIDE_LATIN_RE = /^[mwMW@%&#]$/;
+
   /**
-   * 視覺寬度計算（不對所有語言寫死字數）：
-   * - 全形中／日／韓字 = 1.0 單位
-   * - 半形英數字 = 0.55 單位；空白 = 0.35 單位
+   * 統一視覺寬度計算（與 Shared Core subtitleRules.ts 完全一致）：
+   * - 優先委派給 ShysSubtitleRenderer.measureTextVisualUnits（單一真實來源）
+   * - 全形中／日／韓字 = 1.0；空白 = 0.46；窄拉丁 = 0.34；寬拉丁 = 0.72；一般拉丁 = 0.56
    */
   function measureVisualUnits(text) {
     if (typeof text !== 'string' || !text) return 0;
+    const sharedRenderer = globalScope.ShysSubtitleRenderer;
+    if (sharedRenderer && typeof sharedRenderer.measureTextVisualUnits === 'function') {
+      return sharedRenderer.measureTextVisualUnits(text);
+    }
     let units = 0;
     const chars = Array.from(text);
     for (let i = 0; i < chars.length; i++) {
       const ch = chars[i];
       if (/\s/.test(ch)) {
-        units += 0.35;
+        units += 0.46;
       } else if (/^[\u0020-\u007E]$/.test(ch)) {
-        units += 0.55;
+        if (NARROW_LATIN_RE.test(ch)) units += 0.34;
+        else if (WIDE_LATIN_RE.test(ch)) units += 0.72;
+        else units += 0.56;
       } else {
         units += 1.0;
       }
@@ -123,9 +132,102 @@
     return Math.round(units * 100) / 100;
   }
 
+  let zhWordSegmenter = null;
+  function segmentCjkRun(runText) {
+    if (!runText) return [];
+    if (zhWordSegmenter === null) {
+      try {
+        if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+          zhWordSegmenter = new Intl.Segmenter('zh-Hant', { granularity: 'word' });
+        } else {
+          zhWordSegmenter = false;
+        }
+      } catch {
+        zhWordSegmenter = false;
+      }
+    }
+    if (zhWordSegmenter) {
+      const out = [];
+      for (const seg of zhWordSegmenter.segment(runText)) {
+        if (seg.segment) out.push(seg.segment);
+      }
+      if (out.length > 0) return out;
+    }
+    return Array.from(runText);
+  }
+
+  const EN_PHRASE_GLUE_WORDS = new Set([
+    'a',
+    'an',
+    'the',
+    'my',
+    'your',
+    'his',
+    'her',
+    'its',
+    'our',
+    'their',
+    'this',
+    'that',
+    'these',
+    'those',
+    'of',
+    'in',
+    'on',
+    'to',
+    'for',
+    'with',
+    'at',
+    'by',
+    'from',
+    'between',
+    'into',
+    'about',
+    'as',
+    'and',
+    'or',
+    'but',
+    'is',
+    'are',
+    'was',
+    'were',
+    'be',
+    'software',
+    'principal',
+    'senior',
+    'staff',
+    'junior',
+    'lead',
+    'chief',
+    'product',
+    'frontend',
+    'backend',
+    'fullstack',
+    'full-stack',
+    'machine',
+    'deep',
+    'data',
+    'system',
+    'systems',
+    'cloud',
+    'web',
+    'mobile',
+    'computer',
+    'very',
+    'really',
+    'super',
+  ]);
+
+  function isEnglishGlueWord(word) {
+    if (typeof word !== 'string' || !word) return false;
+    return EN_PHRASE_GLUE_WORDS.has(word.toLowerCase());
+  }
+
   function tokenizeVisualChunks(text) {
     const tokens = [];
-    const re = /([A-Za-z0-9']+)|([。！？!?])|([，、；;,])|(\s+)|([^\sA-Za-z0-9'。！？!?，、；;,])/g;
+    // 保留英文完整單字（含連字號/縮寫/Node.js/C++）、句末標點（含句尾英文句點）、逗號、空白、連續中文詞段
+    const re =
+      /([A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)*(?:\+\+|\.[A-Za-z0-9]+)?)|([。！？!?]|\.(?=\s|$))|([，、；;,])|(\s+)|([^\sA-Za-z0-9'。！？!?，、；;,.]+)/g;
     let m;
     while ((m = re.exec(text)) !== null) {
       if (m[1]) {
@@ -135,9 +237,13 @@
       } else if (m[3]) {
         tokens.push({ text: m[3], kind: 'soft', units: 0.5 });
       } else if (m[4]) {
-        tokens.push({ text: ' ', kind: 'space', units: 0.35 });
+        tokens.push({ text: ' ', kind: 'space', units: 0.46 });
       } else if (m[5]) {
-        tokens.push({ text: m[5], kind: 'cjk', units: 1.0 });
+        const words = segmentCjkRun(m[5]);
+        for (let w = 0; w < words.length; w++) {
+          const seg = words[w];
+          tokens.push({ text: seg, kind: 'cjk', units: measureVisualUnits(seg) });
+        }
       }
     }
     return tokens;
@@ -152,6 +258,38 @@
   }
 
   const SOFT_DISCOURSE_PARTICLES = new Set(['了', '啊', '啦', '喔', '嘛', '呢', '吧']);
+
+  function pullTrailingGlueTokens(buf) {
+    // 檢查頁尾是否有 1~2 個英文冠詞／介系詞／修飾詞（如 "a software" 或 "principal"），避免與後方核心名詞拆頁
+    let endIdx = buf.length - 1;
+    while (endIdx >= 0 && buf[endIdx].kind === 'space') endIdx -= 1;
+    let glueStart = endIdx + 1;
+    let pulledCount = 0;
+    let scan = endIdx;
+    while (scan >= 0 && pulledCount < 2) {
+      if (buf[scan].kind === 'space') {
+        scan -= 1;
+        continue;
+      }
+      if (buf[scan].kind === 'latin' && isEnglishGlueWord(buf[scan].text)) {
+        glueStart = scan;
+        pulledCount += 1;
+        scan -= 1;
+      } else {
+        break;
+      }
+    }
+    if (pulledCount === 0 || glueStart <= 0) {
+      return { head: buf, carried: [] };
+    }
+    const head = buf.slice(0, glueStart);
+    const carried = buf.slice(glueStart).filter((t, idx) => !(idx === 0 && t.kind === 'space'));
+    // 確認前段仍保有實質內容，才將修飾詞帶往下一頁
+    if (!renderTokenSlice(head)) {
+      return { head: buf, carried: [] };
+    }
+    return { head, carried };
+  }
 
   function paginatePlainText(text, maxPageUnits) {
     const limit =
@@ -174,6 +312,48 @@
       bufUnits = 0;
     };
 
+    const flipBeforeToken = (incomingTok) => {
+      // 1. 英文詞組黏著保護：若頁尾是 "a software" / "principal" 且即將接上名詞，連同修飾詞一起換頁
+      if (incomingTok && incomingTok.kind === 'latin') {
+        const { head, carried } = pullTrailingGlueTokens(buf);
+        if (carried.length > 0) {
+          const headStr = renderTokenSlice(head);
+          if (headStr) pages.push(headStr);
+          buf = carried.slice();
+          if (buf.length > 0 && buf[buf.length - 1].kind !== 'space') {
+            buf.push({ text: ' ', kind: 'space', units: 0.46 });
+          }
+          bufUnits = buf.reduce((acc, t) => acc + t.units, 0);
+          return;
+        }
+      }
+
+      // 2. 中文語氣詞／逗號候選切點
+      let splitAfter = -1;
+      let scanUnits = 0;
+      for (let k = 0; k < buf.length; k++) {
+        scanUnits += buf[k].units;
+        if (scanUnits >= Math.max(5.5, limit * 0.5)) {
+          const tokText = buf[k].text;
+          const lastChar = tokText ? tokText[tokText.length - 1] : '';
+          if (buf[k].kind === 'soft' || SOFT_DISCOURSE_PARTICLES.has(lastChar)) {
+            splitAfter = k;
+          }
+        }
+      }
+
+      if (splitAfter >= 0 && splitAfter < buf.length - 1) {
+        const head = buf.slice(0, splitAfter + 1);
+        const tail = buf.slice(splitAfter + 1);
+        const headStr = renderTokenSlice(head);
+        if (headStr) pages.push(headStr);
+        buf = tail.filter((t, idx) => !(idx === 0 && t.kind === 'space'));
+        bufUnits = buf.reduce((acc, t) => acc + t.units, 0);
+      } else {
+        flushBuf();
+      }
+    };
+
     for (let i = 0; i < tokens.length; i++) {
       const tok = tokens[i];
 
@@ -194,11 +374,10 @@
 
       if (tok.kind === 'space') {
         if (buf.length === 0) continue;
-        // 若下一個 token 會超頁，先翻頁而不把空白塞在頁尾
         const nextTok = tokens[i + 1];
         if (nextTok && nextTok.kind !== 'terminal' && nextTok.kind !== 'soft') {
           if (bufUnits + tok.units + nextTok.units > limit) {
-            flushBuf();
+            flipBeforeToken(nextTok);
             continue;
           }
         }
@@ -208,28 +387,7 @@
       }
 
       if (buf.length > 0 && bufUnits + tok.units > limit) {
-        // 超頁前先回頭找本頁後半段（>= 6.0 單位）的語氣詞／逗號候選切點，避免硬切語意
-        let splitAfter = -1;
-        let scanUnits = 0;
-        for (let k = 0; k < buf.length; k++) {
-          scanUnits += buf[k].units;
-          if (scanUnits >= Math.max(5.5, limit * 0.5)) {
-            if (buf[k].kind === 'soft' || SOFT_DISCOURSE_PARTICLES.has(buf[k].text)) {
-              splitAfter = k;
-            }
-          }
-        }
-
-        if (splitAfter >= 0 && splitAfter < buf.length - 1) {
-          const head = buf.slice(0, splitAfter + 1);
-          const tail = buf.slice(splitAfter + 1);
-          const headStr = renderTokenSlice(head);
-          if (headStr) pages.push(headStr);
-          buf = tail.filter((t, idx) => !(idx === 0 && t.kind === 'space'));
-          bufUnits = buf.reduce((acc, t) => acc + t.units, 0);
-        } else {
-          flushBuf();
-        }
+        flipBeforeToken(tok);
       }
 
       buf.push(tok);
@@ -237,6 +395,24 @@
     }
 
     flushBuf();
+
+    // 3. 孤立尾頁保護（僅在多頁切分時啟動；合法單字短句 pages.length === 1 絕不改動）
+    if (pages.length >= 2) {
+      const lastPage = pages[pages.length - 1];
+      const prevPage = pages[pages.length - 2];
+      const lastUnits = measureVisualUnits(lastPage);
+      const isSingleLatinOrphan = /^[A-Za-z0-9'-]+$/.test(lastPage) && isEnglishGlueWord(lastPage);
+      const isTinyCjkOrphan = lastUnits <= 1.05 && !/^[A-Za-z0-9]/.test(lastPage);
+      if (isSingleLatinOrphan || isTinyCjkOrphan) {
+        const joiner = /[A-Za-z0-9]$/.test(prevPage) && /^[A-Za-z0-9]/.test(lastPage) ? ' ' : '';
+        const merged = `${prevPage}${joiner}${lastPage}`;
+        if (measureVisualUnits(merged) <= limit * 1.18) {
+          pages[pages.length - 2] = merged;
+          pages.pop();
+        }
+      }
+    }
+
     return pages;
   }
 
@@ -881,12 +1057,570 @@
     });
   }
 
+  function computePercentile(samples, p) {
+    if (!samples || samples.length === 0) return 0;
+    const sorted = samples.slice().sort((a, b) => a - b);
+    const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+    return Math.round(sorted[idx] * 10) / 10;
+  }
+
+  function hasIncompleteTrailingPhrase(text) {
+    if (typeof text !== 'string') return false;
+    const trimmed = text.trim();
+    if (!trimmed) return false;
+    if (/[。！？!?]$|\.$/.test(trimmed)) return false;
+    const words = trimmed.split(/\s+/);
+    const lastWord = words[words.length - 1] || '';
+    return isEnglishGlueWord(lastWord);
+  }
+
+  /**
+   * v1.3.4 串流字幕控制器：
+   * 1. 多頁佇列依序播放（取代直接取 pages[lastIdx] 跳頁）
+   * 2. Adaptive Lookahead（可調 0 / 150 / 300ms；完整句與標點 0ms 即時釋出）
+   * 3. Dynamic Hold（依閱讀長度與 playbackRate 縮放；暫停或 buffering 期間凍結計時）
+   * 4. Backpressure（超載時優先合併相鄰短頁與縮短停留時間，最後才淘汰過期頁並記錄指標）
+   * 5. Generation ID（嚴格丟棄舊世代封包，同時合法接受當前世代的遲到封包）
+   */
+  function createSubtitleStreamController(options) {
+    const defaultMaxPageUnits =
+      options && typeof options.maxPageUnits === 'number' && options.maxPageUnits >= 4
+        ? options.maxPageUnits
+        : 11.5;
+    const lookaheadMs =
+      options && typeof options.lookaheadMs === 'number' && Number.isFinite(options.lookaheadMs)
+        ? clamp(options.lookaheadMs, 0, 500)
+        : 150;
+    const silenceClearMs =
+      options && typeof options.silenceClearMs === 'number' && options.silenceClearMs >= 800
+        ? options.silenceClearMs
+        : 2800;
+    const maxQueueSize =
+      options && typeof options.maxQueueSize === 'number' && options.maxQueueSize >= 2
+        ? Math.floor(options.maxQueueSize)
+        : 4;
+    const hardQueueLimit =
+      options && typeof options.hardQueueLimit === 'number' && options.hardQueueLimit >= maxQueueSize
+        ? Math.floor(options.hardQueueLimit)
+        : Math.max(maxQueueSize + 2, 6);
+
+    let currentGenerationId = 1;
+    let activePage = null; // { text, words, displayedAtMs, holdMs, utteranceEnded }
+    let pendingQueue = []; // [{ text, words, enqueuedAtMs, utteranceEnded }]
+    let pendingLookahead = null; // { frame, opts, heldSinceMs }
+    let lastCommittedUtteranceText = '';
+    let lastActivityAtMs = 0;
+
+    let isPaused = false;
+    let isBuffering = false;
+    let playbackRate = 1.0;
+    let bufferingStartedAtMs = null;
+    let pausedStartedAtMs = null;
+
+    const metrics = {
+      totalPagesDisplayed: 0,
+      coalescedPages: 0,
+      droppedStalePages: 0,
+      stalePacketsDropped: 0,
+      lateValidPackets: 0,
+      videoBufferingMs: 0,
+      asrLatencyMsSamples: [],
+      lookaheadHoldMsSamples: [],
+    };
+
+    function resolveEffectivePageUnits(text) {
+      if (options && typeof options.maxPageUnits === 'number' && options.maxPageUnits >= 4) {
+        return defaultMaxPageUnits;
+      }
+      const asciiLetters = (text.match(/[A-Za-z]/g) || []).length;
+      const nonSpaces = text.replace(/\s+/g, '').length;
+      if (nonSpaces > 0 && asciiLetters / nonSpaces >= 0.7) {
+        return 15.5;
+      }
+      return defaultMaxPageUnits;
+    }
+
+    function computeDynamicHoldMs(pageText, catchUpMode) {
+      const units = measureVisualUnits(pageText);
+      const baseMs = clamp(650 + units * 95, 700, 2400);
+      const rateAdjusted = baseMs / clamp(playbackRate, 0.5, 2.5);
+      return Math.round(catchUpMode ? rateAdjusted * 0.65 : rateAdjusted);
+    }
+
+    function applyBackpressure(limitUnits) {
+      if (pendingQueue.length <= maxQueueSize) return;
+      // 1. 優先合併相鄰短頁，盡可能不丟失任何文字
+      let i = 0;
+      while (pendingQueue.length > maxQueueSize && i < pendingQueue.length - 1) {
+        const a = pendingQueue[i];
+        const b = pendingQueue[i + 1];
+        const joiner = /[A-Za-z0-9]$/.test(a.text) && /^[A-Za-z0-9]/.test(b.text) ? ' ' : '';
+        const mergedText = `${a.text}${joiner}${b.text}`;
+        if (measureVisualUnits(mergedText) <= limitUnits * 1.35) {
+          pendingQueue[i] = {
+            text: mergedText,
+            words: a.words.concat(b.words),
+            enqueuedAtMs: a.enqueuedAtMs,
+            utteranceEnded: b.utteranceEnded,
+          };
+          pendingQueue.splice(i + 1, 1);
+          metrics.coalescedPages += 1;
+        } else {
+          i += 1;
+        }
+      }
+
+      // 2. 追趕模式：縮短當前頁剩餘停留時間
+      if (activePage && pendingQueue.length >= maxQueueSize) {
+        activePage.holdMs = Math.min(activePage.holdMs, computeDynamicHoldMs(activePage.text, true));
+      }
+
+      // 3. 最後手段：超過硬上限才淘汰最舊過期頁，並誠實記錄指標（絕不默默丟棄）
+      while (pendingQueue.length > hardQueueLimit) {
+        pendingQueue.shift();
+        metrics.droppedStalePages += 1;
+      }
+    }
+
+    function commitFrameImmediate(frame, opts, nowMs) {
+      const segThSec =
+        opts && typeof opts.segThSec === 'number' && Number.isFinite(opts.segThSec) ? opts.segThSec : 0.25;
+      const rawText = typeof frame.text === 'string' ? frame.text.trim() : '';
+      if (!rawText) {
+        return {
+          kind: 'noop',
+          text: activePage ? activePage.text : '',
+          words: activePage ? activePage.words : [],
+          preservedPrefixLen: 0,
+          utteranceEnded: false,
+          queuedCount: pendingQueue.length,
+        };
+      }
+
+      const limitUnits = resolveEffectivePageUnits(rawText);
+      const pages = paginateTextToPages(rawText, frame.words, { maxPageUnits: limitUnits, segThSec });
+      if (pages.length === 0) {
+        return {
+          kind: 'noop',
+          text: activePage ? activePage.text : '',
+          words: activePage ? activePage.words : [],
+          preservedPrefixLen: 0,
+          utteranceEnded: false,
+          queuedCount: pendingQueue.length,
+        };
+      }
+
+      const ended = Boolean(frame.speechFinal || /[。！？!?]$|\.$/.test(rawText));
+      lastActivityAtMs = nowMs;
+
+      // 情況 A：單頁即時成長／修正（不遺漏、不重播已鎖定字元）
+      if (pages.length === 1 && pendingQueue.length === 0) {
+        const only = pages[0];
+        if (activePage && !activePage.utteranceEnded) {
+          if (only.text === activePage.text && !ended) {
+            return {
+              kind: 'noop',
+              text: activePage.text,
+              words: activePage.words,
+              preservedPrefixLen: Array.from(activePage.text).length,
+              utteranceEnded: false,
+              queuedCount: 0,
+            };
+          }
+          let preserved = 0;
+          const prevChars = Array.from(activePage.text);
+          const nextChars = Array.from(only.text);
+          while (
+            preserved < prevChars.length &&
+            preserved < nextChars.length &&
+            prevChars[preserved] === nextChars[preserved]
+          ) {
+            preserved += 1;
+          }
+          const kind = preserved === prevChars.length && nextChars.length > prevChars.length ? 'grow' : 'replace';
+          activePage = {
+            text: only.text,
+            words: only.words,
+            displayedAtMs: kind === 'grow' ? activePage.displayedAtMs : nowMs,
+            holdMs: computeDynamicHoldMs(only.text, false),
+            utteranceEnded: ended,
+          };
+          if (kind === 'replace') metrics.totalPagesDisplayed += 1;
+          lastCommittedUtteranceText = ended ? '' : rawText;
+          return {
+            kind,
+            text: activePage.text,
+            words: activePage.words,
+            preservedPrefixLen: preserved,
+            utteranceEnded: ended,
+            queuedCount: 0,
+          };
+        }
+      }
+
+      // 情況 B：多頁封包或新語句 → 找出尚未排入的新頁，依序顯示 Page 1 並將 Page 2..N 排入佇列
+      let startIdx = 0;
+      if (activePage && !activePage.utteranceEnded && lastCommittedUtteranceText) {
+        // 避免重複排入當前頁
+        const matchIdx = pages.findIndex((p) => p.text === activePage.text);
+        if (matchIdx >= 0) {
+          startIdx = matchIdx + 1;
+        }
+      }
+
+      const newPages = pages.slice(startIdx);
+      if (newPages.length === 0) {
+        if (activePage && ended) activePage.utteranceEnded = true;
+        return {
+          kind: 'noop',
+          text: activePage ? activePage.text : '',
+          words: activePage ? activePage.words : [],
+          preservedPrefixLen: activePage ? Array.from(activePage.text).length : 0,
+          utteranceEnded: ended,
+          queuedCount: pendingQueue.length,
+        };
+      }
+
+      for (let i = 0; i < newPages.length; i++) {
+        const p = newPages[i];
+        const isLast = i === newPages.length - 1;
+        pendingQueue.push({
+          text: p.text,
+          words: p.words,
+          enqueuedAtMs: nowMs,
+          utteranceEnded: isLast ? ended : false,
+        });
+      }
+
+      applyBackpressure(limitUnits);
+      lastCommittedUtteranceText = ended ? '' : rawText;
+
+      // 若目前無頁顯示、上一頁已結束，或即時串流自然跨入單一新頁（非多頁突發且前頁已呈現 >= 150ms），立即推出佇列第一頁（絕不跳到最後一頁）
+      const isLiveSinglePageAdvance =
+        Boolean(activePage) &&
+        !activePage.utteranceEnded &&
+        newPages.length === 1 &&
+        pendingQueue.length === 1 &&
+        nowMs - activePage.displayedAtMs >= 150;
+      if (!activePage || activePage.utteranceEnded || isLiveSinglePageAdvance) {
+        const first = pendingQueue.shift();
+        if (first) {
+          activePage = {
+            text: first.text,
+            words: first.words,
+            displayedAtMs: nowMs,
+            holdMs: computeDynamicHoldMs(first.text, pendingQueue.length >= maxQueueSize),
+            utteranceEnded: first.utteranceEnded,
+          };
+          metrics.totalPagesDisplayed += 1;
+          return {
+            kind: 'replace',
+            text: activePage.text,
+            words: activePage.words,
+            preservedPrefixLen: 0,
+            utteranceEnded: activePage.utteranceEnded,
+            queuedCount: pendingQueue.length,
+          };
+        }
+      }
+
+      return {
+        kind: 'noop',
+        text: activePage ? activePage.text : '',
+        words: activePage ? activePage.words : [],
+        preservedPrefixLen: activePage ? Array.from(activePage.text).length : 0,
+        utteranceEnded: activePage ? activePage.utteranceEnded : false,
+        queuedCount: pendingQueue.length,
+      };
+    }
+
+    return {
+      ingest(frame, opts) {
+        if (!frame || typeof frame !== 'object') {
+          return { kind: 'noop', text: '', words: [], preservedPrefixLen: 0, utteranceEnded: false, queuedCount: pendingQueue.length };
+        }
+        const nowMs =
+          typeof frame.receivedAtMs === 'number' && Number.isFinite(frame.receivedAtMs)
+            ? frame.receivedAtMs
+            : Date.now();
+
+        // 1. Generation ID 嚴格防護：丟棄舊世代殘留封包
+        if (typeof frame.generationId === 'number' && Number.isFinite(frame.generationId)) {
+          if (frame.generationId < currentGenerationId) {
+            metrics.stalePacketsDropped += 1;
+            return {
+              kind: 'noop',
+              text: activePage ? activePage.text : '',
+              words: activePage ? activePage.words : [],
+              preservedPrefixLen: 0,
+              utteranceEnded: false,
+              queuedCount: pendingQueue.length,
+            };
+          }
+          if (frame.generationId > currentGenerationId) {
+            currentGenerationId = frame.generationId;
+          }
+        }
+
+        // 2. ASR 延遲量測與「有效遲到封包」區分
+        const streamEpochMs =
+          opts && typeof opts.streamStartEpochMs === 'number' && Number.isFinite(opts.streamStartEpochMs)
+            ? opts.streamStartEpochMs
+            : null;
+        if (streamEpochMs !== null && Array.isArray(frame.words) && frame.words.length > 0) {
+          const lastWord = frame.words[frame.words.length - 1];
+          if (lastWord && typeof lastWord.end === 'number' && Number.isFinite(lastWord.end)) {
+            const asrLatMs = Math.max(0, nowMs - (streamEpochMs + lastWord.end * 1000));
+            metrics.asrLatencyMsSamples.push(asrLatMs);
+            if (metrics.asrLatencyMsSamples.length > 200) metrics.asrLatencyMsSamples.shift();
+            if (asrLatMs > 1200) {
+              metrics.lateValidPackets += 1;
+            }
+          }
+        }
+
+        if (frame.type === 'utterance_end') {
+          if (pendingLookahead) {
+            const held = pendingLookahead;
+            pendingLookahead = null;
+            metrics.lookaheadHoldMsSamples.push(Math.max(0, nowMs - held.heldSinceMs));
+            return commitFrameImmediate({ ...held.frame, speechFinal: true }, held.opts, nowMs);
+          }
+          if (activePage) activePage.utteranceEnded = true;
+          return {
+            kind: 'noop',
+            text: activePage ? activePage.text : '',
+            words: activePage ? activePage.words : [],
+            preservedPrefixLen: 0,
+            utteranceEnded: true,
+            queuedCount: pendingQueue.length,
+          };
+        }
+
+        // 3. Adaptive Lookahead：句末標點／speechFinal 0ms 即時釋出；僅在不完整詞組尾端短暫前瞻
+        const rawText = typeof frame.text === 'string' ? frame.text.trim() : '';
+        const shouldHoldForLookahead =
+          lookaheadMs > 0 &&
+          !frame.speechFinal &&
+          !frame.isFinal &&
+          hasIncompleteTrailingPhrase(rawText);
+
+        if (shouldHoldForLookahead) {
+          const heldSinceMs = pendingLookahead ? pendingLookahead.heldSinceMs : nowMs;
+          if (nowMs - heldSinceMs < lookaheadMs) {
+            pendingLookahead = { frame, opts, heldSinceMs };
+            return {
+              kind: 'noop',
+              text: activePage ? activePage.text : '',
+              words: activePage ? activePage.words : [],
+              preservedPrefixLen: activePage ? Array.from(activePage.text).length : 0,
+              utteranceEnded: false,
+              queuedCount: pendingQueue.length,
+            };
+          }
+        }
+
+        if (pendingLookahead) {
+          metrics.lookaheadHoldMsSamples.push(Math.max(0, nowMs - pendingLookahead.heldSinceMs));
+          pendingLookahead = null;
+        } else {
+          metrics.lookaheadHoldMsSamples.push(0);
+        }
+
+        return commitFrameImmediate(frame, opts, nowMs);
+      },
+
+      tick(nowMs) {
+        const ts = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+        if (isPaused || isBuffering) {
+          return {
+            kind: 'noop',
+            text: activePage ? activePage.text : '',
+            words: activePage ? activePage.words : [],
+            preservedPrefixLen: 0,
+            utteranceEnded: activePage ? activePage.utteranceEnded : false,
+            queuedCount: pendingQueue.length,
+          };
+        }
+
+        // 1. 若有前瞻緩衝逾時，釋出顯示
+        if (pendingLookahead && ts - pendingLookahead.heldSinceMs >= lookaheadMs) {
+          const held = pendingLookahead;
+          pendingLookahead = null;
+          metrics.lookaheadHoldMsSamples.push(Math.max(0, ts - held.heldSinceMs));
+          const committed = commitFrameImmediate(held.frame, held.opts, ts);
+          if (committed.kind !== 'noop') {
+            return {
+              kind: 'replace',
+              text: committed.text,
+              words: committed.words,
+              preservedPrefixLen: committed.preservedPrefixLen,
+              utteranceEnded: committed.utteranceEnded,
+              queuedCount: committed.queuedCount,
+            };
+          }
+        }
+
+        // 2. 依 Dynamic Hold 推進佇列中的下一頁
+        if (activePage && pendingQueue.length > 0) {
+          if (ts - activePage.displayedAtMs >= activePage.holdMs) {
+            const next = pendingQueue.shift();
+            if (next) {
+              activePage = {
+                text: next.text,
+                words: next.words,
+                displayedAtMs: ts,
+                holdMs: computeDynamicHoldMs(next.text, pendingQueue.length >= maxQueueSize),
+                utteranceEnded: next.utteranceEnded,
+              };
+              lastActivityAtMs = ts;
+              metrics.totalPagesDisplayed += 1;
+              return {
+                kind: 'replace',
+                text: activePage.text,
+                words: activePage.words,
+                preservedPrefixLen: 0,
+                utteranceEnded: activePage.utteranceEnded,
+                queuedCount: pendingQueue.length,
+              };
+            }
+          }
+        }
+
+        // 3. 靜音逾時清空（佇列已空且超過 silenceClearMs）
+        if (activePage && pendingQueue.length === 0 && lastActivityAtMs > 0 && ts - lastActivityAtMs >= silenceClearMs) {
+          activePage = null;
+          lastCommittedUtteranceText = '';
+          return {
+            kind: 'clear',
+            text: '',
+            words: [],
+            preservedPrefixLen: 0,
+            utteranceEnded: true,
+            queuedCount: 0,
+          };
+        }
+
+        return {
+          kind: 'noop',
+          text: activePage ? activePage.text : '',
+          words: activePage ? activePage.words : [],
+          preservedPrefixLen: 0,
+          utteranceEnded: activePage ? activePage.utteranceEnded : false,
+          queuedCount: pendingQueue.length,
+        };
+      },
+
+      setPlaybackState(state) {
+        if (!state || typeof state !== 'object') return;
+        const ts = typeof state.nowMs === 'number' && Number.isFinite(state.nowMs) ? state.nowMs : Date.now();
+
+        if (typeof state.buffering === 'boolean' && state.buffering !== isBuffering) {
+          if (state.buffering) {
+            isBuffering = true;
+            bufferingStartedAtMs = ts;
+          } else {
+            isBuffering = false;
+            if (bufferingStartedAtMs !== null) {
+              const delta = Math.max(0, ts - bufferingStartedAtMs);
+              metrics.videoBufferingMs += delta;
+              if (activePage) activePage.displayedAtMs += delta;
+              if (lastActivityAtMs > 0) lastActivityAtMs += delta;
+              bufferingStartedAtMs = null;
+            }
+          }
+        }
+
+        if (typeof state.paused === 'boolean' && state.paused !== isPaused) {
+          if (state.paused) {
+            isPaused = true;
+            pausedStartedAtMs = ts;
+          } else {
+            isPaused = false;
+            if (pausedStartedAtMs !== null) {
+              const delta = Math.max(0, ts - pausedStartedAtMs);
+              if (activePage) activePage.displayedAtMs += delta;
+              if (lastActivityAtMs > 0) lastActivityAtMs += delta;
+              pausedStartedAtMs = null;
+            }
+          }
+        }
+
+        if (typeof state.playbackRate === 'number' && Number.isFinite(state.playbackRate)) {
+          playbackRate = clamp(state.playbackRate, 0.5, 2.5);
+          if (activePage) {
+            activePage.holdMs = computeDynamicHoldMs(activePage.text, pendingQueue.length >= maxQueueSize);
+          }
+        }
+      },
+
+      setGenerationId(genId) {
+        if (typeof genId === 'number' && Number.isFinite(genId) && genId > 0) {
+          currentGenerationId = Math.floor(genId);
+        }
+      },
+
+      bumpGeneration() {
+        currentGenerationId += 1;
+        activePage = null;
+        pendingQueue = [];
+        pendingLookahead = null;
+        lastCommittedUtteranceText = '';
+        lastActivityAtMs = 0;
+        return currentGenerationId;
+      },
+
+      getGenerationId() {
+        return currentGenerationId;
+      },
+
+      getMetrics() {
+        const asrAvg =
+          metrics.asrLatencyMsSamples.length > 0
+            ? Math.round(
+                (metrics.asrLatencyMsSamples.reduce((a, b) => a + b, 0) / metrics.asrLatencyMsSamples.length) * 10
+              ) / 10
+            : 0;
+        const lookAvg =
+          metrics.lookaheadHoldMsSamples.length > 0
+            ? Math.round(
+                (metrics.lookaheadHoldMsSamples.reduce((a, b) => a + b, 0) /
+                  metrics.lookaheadHoldMsSamples.length) *
+                  10
+              ) / 10
+            : 0;
+        return {
+          totalPagesDisplayed: metrics.totalPagesDisplayed,
+          coalescedPages: metrics.coalescedPages,
+          droppedStalePages: metrics.droppedStalePages,
+          stalePacketsDropped: metrics.stalePacketsDropped,
+          lateValidPackets: metrics.lateValidPackets,
+          videoBufferingMs: metrics.videoBufferingMs,
+          asrLatencyAvgMs: asrAvg,
+          asrLatencyP95Ms: computePercentile(metrics.asrLatencyMsSamples, 95),
+          lookaheadAvgMs: lookAvg,
+          lookaheadP95Ms: computePercentile(metrics.lookaheadHoldMsSamples, 95),
+        };
+      },
+
+      reset() {
+        activePage = null;
+        pendingQueue = [];
+        pendingLookahead = null;
+        lastCommittedUtteranceText = '';
+        lastActivityAtMs = 0;
+      },
+    };
+  }
+
   const api = {
     measureVisualUnits,
+    paginatePlainText,
     paginateTextToPages,
     extractLatestPhrase,
     extractCurrentUtterance,
     createAsrPhraseSegmenter,
+    createSubtitleStreamController,
     createAcousticRingBuffer,
     buildAsrCharPlan,
     mergeAsrCharStates,

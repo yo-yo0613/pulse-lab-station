@@ -538,7 +538,7 @@ export function computeBaselineOffsetPx(
 }
 
 /**
- * 共用防重疊字寬計算（coh.noOv + coh.space）
+ * 共用防重疊字寬計算（coh.noOv + coh.space）— 全形字元基準
  */
 export function computeNoOverlapAdvancePx(
   sizePx: number,
@@ -553,4 +553,83 @@ export function computeNoOverlapAdvancePx(
   }
   const fxPadding = fx === 'spiky' ? sizePx * 0.42 : fx === 'bulge' ? sizePx * 0.14 : 0;
   return Math.max(8, baseWidth + fxPadding + Math.max(0, letterSpacingPx));
+}
+
+const NARROW_LATIN_RE = /^[ilI1|.,!':;()[\]{}/\\`-]$/;
+const WIDE_LATIN_RE = /^[mwMW@%&#]$/;
+
+export function isLatinOrAsciiChar(ch: string): boolean {
+  return typeof ch === 'string' && ch.length === 1 && /^[\u0020-\u007E]$/.test(ch);
+}
+
+/**
+ * 統一字元視覺寬度單位（分頁與渲染共用同一套中英文比例）：
+ * - 空白 = 0.46；窄拉丁 = 0.34；寬拉丁 = 0.72；一般拉丁 = 0.56；全形中文 = 1.0
+ */
+export function measureCharVisualUnits(ch: string): number {
+  if (!ch) return 0;
+  if (/\s/.test(ch)) return 0.46;
+  if (isLatinOrAsciiChar(ch)) {
+    if (NARROW_LATIN_RE.test(ch)) return 0.34;
+    if (WIDE_LATIN_RE.test(ch)) return 0.72;
+    return 0.56;
+  }
+  return 1.0;
+}
+
+export function measureTextVisualUnits(text: string): number {
+  if (typeof text !== 'string' || !text) return 0;
+  let units = 0;
+  for (const ch of Array.from(text)) {
+    units += measureCharVisualUnits(ch);
+  }
+  return Math.round(units * 100) / 100;
+}
+
+/**
+ * 中英文差異化實際字形前進寬度：
+ * - 中文（非 ASCII）：100% 維持既有 computeNoOverlapAdvancePx 行為，不影響既有 39 項規則
+ * - 空白字元：固定明確字間距（sizePx * 0.46），確保明顯寬於英文詞內字距
+ * - 拉丁／英數字元：優先採用 Canvas 實測字寬（fallback 為比例字寬），搭配緊密字內 kerning，
+ *   僅在該字母觸發 spiky/bulge 時局部補償防重疊空間
+ */
+export function computeCharAdvancePx(
+  ch: string,
+  sizePx: number,
+  scaleX: number,
+  fx: string,
+  letterSpacingPx: number,
+  noOv: boolean,
+  measuredGlyphWidthPx?: number | null
+): number {
+  if (/\s/.test(ch)) {
+    return Math.max(6, sizePx * 0.46);
+  }
+  if (!isLatinOrAsciiChar(ch)) {
+    return computeNoOverlapAdvancePx(sizePx, scaleX, fx, letterSpacingPx, noOv);
+  }
+
+  const hasMeasured =
+    typeof measuredGlyphWidthPx === 'number' &&
+    Number.isFinite(measuredGlyphWidthPx) &&
+    measuredGlyphWidthPx > 2;
+  const rawGlyphW = hasMeasured
+    ? clampNum(
+        measuredGlyphWidthPx,
+        sizePx * 0.24,
+        sizePx * 1.15,
+        sizePx * measureCharVisualUnits(ch)
+      )
+    : sizePx * measureCharVisualUnits(ch);
+  const baseWidth = rawGlyphW * scaleX;
+  const latinGap =
+    letterSpacingPx < 0
+      ? Math.max(-2, letterSpacingPx * 0.25)
+      : Math.min(1.5, letterSpacingPx * 0.2);
+
+  if (!noOv) {
+    return Math.max(5, baseWidth + latinGap);
+  }
+  const fxPadding = fx === 'spiky' ? sizePx * 0.34 : fx === 'bulge' ? sizePx * 0.12 : 0;
+  return Math.max(5, baseWidth + fxPadding + Math.max(0, latinGap));
 }
