@@ -12,8 +12,8 @@
   }
 
   /**
-   * 5 秒聲學環形歷史緩衝區（Acoustic Ring Buffer）
-   * 解決 ASR 回傳延遲（0.3s ~ 3s）導致「人已安靜字才爆」的視聽錯位問題
+   * 5 秒聲學環形歷史緩衝區（Acoustic Ring Buffer + Prosody Step 2）
+   * - 同時紀錄 RMS、真實高頻比例、F0 音高、有聲信心度，並維護說話者個人半音基準（Relative Pitch）
    */
   function createAcousticRingBuffer(maxDurationMs) {
     const windowMs =
@@ -21,21 +21,59 @@
         ? maxDurationMs
         : 5000;
     const samples = [];
+    const voicedSemitones = [];
+
+    function hzToSemitone(hz) {
+      return 12 * Math.log2(hz / 100);
+    }
+
+    function computeMedian(arr) {
+      if (!arr || arr.length === 0) return null;
+      const sorted = arr.slice().sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+    }
 
     return {
-      push(tsMs, rms, highFreqRatio) {
+      push(tsMs, rms, highFreqRatio, prosody) {
         if (typeof tsMs !== 'number' || !Number.isFinite(tsMs)) return;
         const safeRms = typeof rms === 'number' && Number.isFinite(rms) ? Math.max(0, rms) : 0;
         const safeHf =
           typeof highFreqRatio === 'number' && Number.isFinite(highFreqRatio)
             ? clamp(highFreqRatio, 0, 1)
             : 0;
-        samples.push({ tsMs, rms: safeRms, highFreqRatio: safeHf });
+        const rawF0 =
+          prosody && typeof prosody.f0 === 'number' && Number.isFinite(prosody.f0) && prosody.f0 >= 75 && prosody.f0 <= 420
+            ? prosody.f0
+            : null;
+        const confidence =
+          prosody && typeof prosody.confidence === 'number' && Number.isFinite(prosody.confidence)
+            ? clamp(prosody.confidence, 0, 1)
+            : 0;
+        const voiced = Boolean(prosody && prosody.voiced && rawF0 !== null && confidence >= 0.72);
+
+        samples.push({
+          tsMs,
+          rms: safeRms,
+          highFreqRatio: safeHf,
+          f0: voiced ? rawF0 : null,
+          confidence,
+          voiced,
+        });
+
+        if (voiced && rawF0 !== null) {
+          voicedSemitones.push(hzToSemitone(rawF0));
+          if (voicedSemitones.length > 150) voicedSemitones.shift();
+        }
 
         const cutoff = tsMs - windowMs;
         while (samples.length > 0 && samples[0].tsMs < cutoff) {
           samples.shift();
         }
+      },
+
+      getBaselineSemitone() {
+        return computeMedian(voicedSemitones);
       },
 
       queryWindow(startMs, endMs) {
@@ -46,25 +84,62 @@
           !Number.isFinite(endMs) ||
           endMs < startMs
         ) {
-          return { peakRms: 0, avgRms: 0, peakHighFreq: 0, sampleCount: 0 };
+          return {
+            peakRms: 0,
+            avgRms: 0,
+            peakHighFreq: 0,
+            avgHighFreq: 0,
+            medianF0: null,
+            pitchRangeSemitones: 0,
+            voicedRatio: 0,
+            onsetDelta: 0,
+            sampleCount: 0,
+          };
         }
         let peakRms = 0;
         let sumRms = 0;
         let peakHighFreq = 0;
+        let sumHighFreq = 0;
+        let onsetDelta = 0;
+        let prevRms = null;
         let count = 0;
+        const voicedF0s = [];
         for (let i = 0; i < samples.length; i++) {
           const s = samples[i];
           if (s.tsMs >= startMs && s.tsMs <= endMs) {
             if (s.rms > peakRms) peakRms = s.rms;
             if (s.highFreqRatio > peakHighFreq) peakHighFreq = s.highFreqRatio;
+            if (prevRms !== null) {
+              const delta = s.rms - prevRms;
+              if (delta > onsetDelta) onsetDelta = delta;
+            }
+            prevRms = s.rms;
             sumRms += s.rms;
+            sumHighFreq += s.highFreqRatio;
             count += 1;
+            if (s.voiced && s.f0 !== null) {
+              voicedF0s.push(s.f0);
+            }
+          }
+        }
+        const medianF0 = computeMedian(voicedF0s);
+        let pitchRangeSemitones = 0;
+        if (voicedF0s.length >= 2) {
+          const minF0 = Math.min.apply(null, voicedF0s);
+          const maxF0 = Math.max.apply(null, voicedF0s);
+          if (minF0 > 0 && maxF0 > minF0) {
+            pitchRangeSemitones = Math.round(12 * Math.log2(maxF0 / minF0) * 100) / 100;
           }
         }
         return {
           peakRms,
           avgRms: count > 0 ? sumRms / count : 0,
           peakHighFreq,
+          avgHighFreq: count > 0 ? sumHighFreq / count : 0,
+          medianF0,
+          pitchRangeSemitones,
+          voicedRatio: count > 0 ? voicedF0s.length / count : 0,
+          onsetDelta,
           sampleCount: count,
         };
       },
@@ -83,6 +158,7 @@
 
       reset() {
         samples.length = 0;
+        voicedSemitones.length = 0;
       },
     };
   }
@@ -770,8 +846,22 @@
 
     const rulesList = Array.isArray(cfg?.rules) ? cfg.rules : [];
     const findRule = (id) => rulesList.find((r) => r && r.id === id) || null;
+    const mapRuleVal = (val, rule) => {
+      if (!rule) return 0;
+      const inMin = typeof rule.inMin === 'number' ? rule.inMin : 0;
+      const inMax = typeof rule.inMax === 'number' ? rule.inMax : 1;
+      const outMin = typeof rule.outMin === 'number' ? rule.outMin : 0;
+      const outMax = typeof rule.outMax === 'number' ? rule.outMax : 0;
+      const t = clamp((val - inMin) / (inMax - inMin || 1), 0, 1);
+      return outMin + t * (outMax - outMin);
+    };
+    const yRule = findRule('y');
+    const warpRule = findRule('warp');
     const crackRule = findRule('crack');
     const sxRule = findRule('sx');
+    const gapRule = findRule('gap');
+    const blurRule = findRule('blur');
+    const fadeoutRule = findRule('fadeout');
     const weightRule = findRule('weight');
     const maxHighlights = cohCfg && typeof cohCfg.highlight === 'number' ? cohCfg.highlight : 2;
     const sxMaxScale = sxRule && sxRule.on ? clamp((sxRule.outMax || 220) / 100, 1.0, 2.5) : 1.0;
@@ -816,7 +906,17 @@
         : null;
     const currentElapsedSec =
       streamEpochMs !== null ? (nowMs - streamEpochMs + audioOffsetMs) / 1000 : null;
-    const neutralStats = { peakRms: baseAvg, avgRms: baseAvg, peakHighFreq: 0, sampleCount: 0 };
+    const neutralStats = {
+      peakRms: baseAvg,
+      avgRms: baseAvg,
+      peakHighFreq: 0,
+      avgHighFreq: 0,
+      medianF0: null,
+      pitchRangeSemitones: 0,
+      voicedRatio: 0,
+      onsetDelta: 0,
+      sampleCount: 0,
+    };
 
     const words = extracted.words;
     const hasWordTimestamps = words.length > 0;
@@ -830,19 +930,50 @@
         sx: 1.0,
         weight: baseFontWeight,
         yOff: 0,
+        ml: 0,
         rot: 0,
         alpha: 0.9,
         blur: 0,
         fx: 'none',
         fxAmt: 0,
+        stRel: 0,
+        warpStrength: 0,
       }));
     }
 
-    // 階段二：依詞級時間戳回查聲學峰值（Interim 僅針對已說完且有實測樣本的詞即時鎖定；未來詞維持平靜）
+    // 階段二：依詞級時間戳回查聲學峰值＋Prosody Step 2（相對音高 stRel、字內起伏 warpStrength、相對字長 dRel、停頓 ml、氣音 blur、語尾 fadeout）
     const charMetrics = new Array(chars.length).fill(null);
 
     if (hasWordTimestamps && ringBuffer) {
+      // 計算本句每字中位數時長（供 speaker-adaptive 相對字長 dRel 使用）
+      const perCharDurs = [];
+      for (let wIdx = 0; wIdx < words.length; wIdx++) {
+        const w = words[wIdx];
+        if (!w || typeof w.word !== 'string') continue;
+        const len = Array.from(w.word.trim()).length;
+        if (
+          len > 0 &&
+          typeof w.start === 'number' &&
+          typeof w.end === 'number' &&
+          Number.isFinite(w.start) &&
+          Number.isFinite(w.end) &&
+          w.end > w.start
+        ) {
+          perCharDurs.push((w.end - w.start) / len);
+        }
+      }
+      const sortedDurs = perCharDurs.slice().sort((a, b) => a - b);
+      const medianCharDurSec =
+        sortedDurs.length > 0 ? sortedDurs[Math.floor(sortedDurs.length / 2)] : 0.22;
+
+      const speakerBaselineSt =
+        typeof ringBuffer.getBaselineSemitone === 'function'
+          ? ringBuffer.getBaselineSemitone()
+          : null;
+
       let cursor = 0;
+      let prevWordEnd = null;
+      let prevWordAvgRms = null;
       for (let wIdx = 0; wIdx < words.length && cursor < chars.length; wIdx++) {
         const w = words[wIdx];
         if (!w || typeof w.word !== 'string') continue;
@@ -862,23 +993,79 @@
             (!frame.isFinal && w.end > currentElapsedSec + 0.08));
 
         let stats = neutralStats;
+        let pitchStats = neutralStats;
         if (hasValidTiming && !isFuture) {
           const sMs = streamEpochMs + w.start * 1000 + audioOffsetMs;
+          const strictEndMs = streamEpochMs + Math.max(w.end, w.start + 0.08) * 1000 + audioOffsetMs;
           const eMs = streamEpochMs + Math.max(w.end, w.start + 0.12) * 1000 + audioOffsetMs + 160;
           const queried = ringBuffer.queryWindow(sMs, eMs);
           if (queried && queried.sampleCount > 0) {
             stats = queried;
           }
+          // 音高與字內起伏嚴格限定在該詞自身時間窗 [w.start, w.end]，避免外溢吃到下一個詞的音高變化
+          const strictQueried = ringBuffer.queryWindow(sMs, strictEndMs);
+          if (strictQueried && strictQueried.sampleCount > 0) {
+            pitchStats = strictQueried;
+          } else {
+            pitchStats = stats;
+          }
         }
 
         const durationSec = hasValidTiming ? Math.max(0, w.end - w.start) : 0;
+        const charDurSec = wChars.length > 0 ? durationSec / wChars.length : durationSec;
+        const dRel = medianCharDurSec > 0.02 ? charDurSec / medianCharDurSec : 1.0;
+        const gapSec =
+          hasValidTiming && prevWordEnd !== null ? Math.max(0, w.start - prevWordEnd) : 0;
+        const dbDropFromPrev =
+          prevWordAvgRms !== null && prevWordAvgRms > 0.005 && stats.avgRms > 0.001
+            ? 20 * Math.log10(stats.avgRms / prevWordAvgRms)
+            : 0;
+        const isFadeoutWord =
+          Boolean(!fadeoutRule || fadeoutRule.on) &&
+          prevWordAvgRms !== null &&
+          gapSec < 0.25 &&
+          dbDropFromPrev <= -4;
+
+        let stRel = 0;
+        if (
+          typeof pitchStats.medianF0 === 'number' &&
+          Number.isFinite(pitchStats.medianF0) &&
+          pitchStats.medianF0 >= 75 &&
+          speakerBaselineSt !== null
+        ) {
+          stRel =
+            Math.round((12 * Math.log2(pitchStats.medianF0 / 100) - speakerBaselineSt) * 100) / 100;
+        }
+        const pr =
+          typeof pitchStats.pitchRangeSemitones === 'number' &&
+          Number.isFinite(pitchStats.pitchRangeSemitones)
+            ? pitchStats.pitchRangeSemitones
+            : 0;
+        const warpInMin = warpRule && typeof warpRule.inMin === 'number' ? warpRule.inMin : 1.5;
+        const warpStrength =
+          warpRule && warpRule.on && pr >= warpInMin ? Math.round(mapRuleVal(pr, warpRule) * 100) / 100 : 0;
+
+        if (hasValidTiming) {
+          prevWordEnd = w.end;
+          if (stats.sampleCount > 0) prevWordAvgRms = stats.avgRms;
+        }
 
         for (let k = 0; k < wChars.length && cursor < chars.length; k++) {
           while (cursor < chars.length && /\s/.test(chars[cursor])) {
             cursor += 1;
           }
           if (cursor >= chars.length) break;
-          charMetrics[cursor] = { stats, durationSec, isFuture };
+          charMetrics[cursor] = {
+            stats,
+            durationSec,
+            dRel,
+            gapSec: k === 0 ? gapSec : 0,
+            isFadeoutWord,
+            stRel,
+            warpStrength,
+            endSec: hasValidTiming ? w.end : undefined,
+            isFuture,
+          };
           cursor += 1;
         }
       }
@@ -892,10 +1079,44 @@
     let stretchCount = 0;
     let tenseCount = 0;
     return chars.map((ch, idx) => {
-      const entry = charMetrics[idx] || { stats: fallbackStats, durationSec: 0, isFuture: false };
+      const entry = charMetrics[idx] || {
+        stats: fallbackStats,
+        durationSec: 0,
+        dRel: 1.0,
+        gapSec: 0,
+        isFadeoutWord: false,
+        stRel: 0,
+        warpStrength: 0,
+        endSec: undefined,
+        isFuture: false,
+      };
       const stats = entry.stats;
       const ratio = (stats.peakRms / baseAvg) * sensitivity;
       const isPunct = /[，。！？、,.!?…\s]/.test(ch);
+
+      // 依既有 Shared Core 39 規則計算真實語調映射（yOff / ml / blur / stRel / warpStrength / fadeout）
+      const prosodyYOff =
+        !entry.isFuture && yRule && yRule.on && Math.abs(entry.stRel) > 0.25
+          ? -mapRuleVal(entry.stRel, yRule)
+          : 0;
+      const pauseMl =
+        !entry.isFuture && gapRule && gapRule.on && entry.gapSec >= 0.08 && entry.gapSec < segThSec
+          ? Math.round(mapRuleVal(entry.gapSec, gapRule) * 10) / 10
+          : 0;
+      const avgHf = typeof stats.avgHighFreq === 'number' ? stats.avgHighFreq : stats.peakHighFreq;
+      const voicedRatio = typeof stats.voicedRatio === 'number' ? stats.voicedRatio : 1;
+      const isBreathyQuiet =
+        !entry.isFuture &&
+        stats.sampleCount > 0 &&
+        voicedRatio < 0.45 &&
+        stats.avgRms < baseAvg * 0.8 &&
+        avgHf > 0.45;
+      const breathyBlur =
+        isBreathyQuiet && blurRule && blurRule.on ? Math.round(mapRuleVal(avgHf, blurRule) * 100) / 100 : 0;
+      const relativeStretchSx =
+        !entry.isFuture && !isPunct && sxRule && sxRule.on && entry.dRel >= 1.35
+          ? Math.min(sxMaxScale, Math.max(1.0, mapRuleVal(entry.dRel, sxRule) / 100))
+          : 1.0;
 
       const isPeak =
         animEnabled &&
@@ -911,6 +1132,7 @@
         !isPeak &&
         stretchCount < 1 &&
         (entry.durationSec >= 0.45 ||
+          entry.dRel >= 1.45 ||
           (ratio > Math.max(1.25, triggerThreshold - 0.25) && stats.peakRms >= minBurstRms * 0.75));
       const isTense =
         animEnabled &&
@@ -923,6 +1145,7 @@
         ratio > 1.25 &&
         stats.peakRms >= minBurstRms * 0.7;
       const isQuiet = !entry.isFuture && stats.sampleCount > 0 && ratio < 0.78;
+      const fadeoutAlphaMul = entry.isFadeoutWord ? 0.72 : 1;
 
       if (isPeak) {
         peakCount += 1;
@@ -938,32 +1161,43 @@
           ch,
           idx,
           sizeMul: (1.34 + clamp((ratio - 1.4) * 0.3, 0, 0.22) * gain) * scaleFactor,
-          sx: 1.04,
+          sx: Math.max(1.04, relativeStretchSx),
           weight: emphWeight,
-          yOff: -9 * gain,
+          yOff: prosodyYOff !== 0 ? prosodyYOff - 4 * gain : -9 * gain,
+          ml: pauseMl,
           rot: (seededRnd(idx * 13 + 5) > 0.5 ? 1 : -1) * (4 + 2.5 * gain),
-          alpha: 1,
+          alpha: 1 * fadeoutAlphaMul,
           blur: 0,
           fx: peakFx,
           fxAmt: peakFx === 'none' ? 0 : peakFxAmt,
+          stRel: entry.stRel,
+          warpStrength: entry.warpStrength,
+          endSec: entry.endSec,
         };
       }
       if (isSustained) {
         stretchCount += 1;
         const allowBulge = effectsAllowed.bulge && isDemo && ratio > Math.max(1.18, triggerThreshold - 0.13);
-        const stretchedSx = sxRule && !sxRule.on ? 1.0 : Math.min(sxMaxScale, 1.32 + 0.2 * gain);
+        const stretchedSx =
+          sxRule && !sxRule.on
+            ? 1.0
+            : Math.min(sxMaxScale, Math.max(relativeStretchSx, 1.32 + 0.2 * gain));
         return {
           ch,
           idx,
           sizeMul: (1.14 + 0.14 * gain) * Math.max(1, scaleFactor * 0.95),
           sx: stretchedSx,
           weight: Math.min(emphWeight, 800),
-          yOff: -4 * gain,
+          yOff: prosodyYOff !== 0 ? prosodyYOff : -4 * gain,
+          ml: pauseMl,
           rot: -3 * gain,
-          alpha: 1,
-          blur: 0,
+          alpha: 1 * fadeoutAlphaMul,
+          blur: breathyBlur,
           fx: allowBulge ? 'bulge' : 'none',
           fxAmt: allowBulge ? 0.38 : 0,
+          stRel: entry.stRel,
+          warpStrength: entry.warpStrength,
+          endSec: entry.endSec,
         };
       }
       if (isTense) {
@@ -972,45 +1206,57 @@
           ch,
           idx,
           sizeMul: 1.06,
-          sx: 1.0,
+          sx: relativeStretchSx,
           weight: 700,
-          yOff: -3 * gain,
+          yOff: prosodyYOff !== 0 ? prosodyYOff : -3 * gain,
+          ml: pauseMl,
           rot: (seededRnd(idx * 7) - 0.5) * 7 * gain,
-          alpha: 0.96,
-          blur: 0,
+          alpha: 0.96 * fadeoutAlphaMul,
+          blur: breathyBlur,
           fx: effectsAllowed.ripple ? 'ripple' : 'none',
           fxAmt: effectsAllowed.ripple ? 2.0 * gain : 0,
+          stRel: entry.stRel,
+          warpStrength: entry.warpStrength,
+          endSec: entry.endSec,
         };
       }
-      if (isQuiet) {
+      if (isQuiet || entry.isFadeoutWord) {
         return {
           ch,
           idx,
-          sizeMul: 0.88,
-          sx: 1.0,
+          sizeMul: entry.isFadeoutWord ? 0.84 : 0.88,
+          sx: relativeStretchSx,
           weight: Math.max(400, baseFontWeight - 100),
-          yOff: 3,
+          yOff: prosodyYOff !== 0 ? prosodyYOff : 3,
+          ml: pauseMl,
           rot: 0,
-          alpha: 0.82,
-          blur: 0,
+          alpha: Math.min(0.82, 0.96 * fadeoutAlphaMul),
+          blur: breathyBlur,
           fx: 'none',
           fxAmt: 0,
+          stRel: entry.stRel,
+          warpStrength: entry.warpStrength,
+          endSec: entry.endSec,
         };
       }
 
-      // 一般字嚴格維持方正清晰比例（sx = 1.0），突顯焦點字反差且絕不壓扁
+      // 一般字嚴格維持方正清晰比例（sx = 1.0 或依相對字長拉伸），套用真實相對音高 yOff 與停頓留白 ml
       return {
         ch,
         idx,
         sizeMul: 1.0,
-        sx: 1.0,
+        sx: relativeStretchSx,
         weight: baseFontWeight,
-        yOff: 0,
+        yOff: prosodyYOff,
+        ml: pauseMl,
         rot: 0,
         alpha: 0.96,
-        blur: 0,
+        blur: breathyBlur,
         fx: 'none',
         fxAmt: 0,
+        stRel: entry.stRel,
+        warpStrength: entry.warpStrength,
+        endSec: entry.endSec,
       };
     });
   }
@@ -1048,11 +1294,15 @@
         sx: p.sx,
         weight: p.weight,
         yOff: p.yOff,
+        ml: typeof p.ml === 'number' ? p.ml : 0,
         rot: p.rot,
         alpha: p.alpha,
         blur: p.blur,
         fx: p.fx,
         fxAmt: p.fxAmt,
+        stRel: typeof p.stRel === 'number' ? p.stRel : 0,
+        warpStrength: typeof p.warpStrength === 'number' ? p.warpStrength : 0,
+        endSec: p.endSec,
       };
     });
   }

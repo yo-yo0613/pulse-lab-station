@@ -12,6 +12,134 @@
   }
 
   /**
+   * 輕量即時聲學語調偵測（Prosody Step 2）：
+   * - RMS 能量與真實高頻能量比例（一階高通差分，取代寫死常數 0.25）
+   * - 時域 Normalized Autocorrelation 基頻 F0（75–420 Hz）＋拋物線內插
+   * - 嚴格有聲／信心門檻（rms < 0.015 或 confidence < 0.72 一律回傳 voiced=false, f0=null，絕不輸出假音高）
+   */
+  function estimateRealtimeProsodyFrame(float32Samples, sampleRate) {
+    if (!float32Samples || float32Samples.length === 0) {
+      return { rms: 0, f0: null, confidence: 0, voiced: false, hfRatio: 0 };
+    }
+    const srcRate =
+      typeof sampleRate === 'number' && Number.isFinite(sampleRate) && sampleRate > 0
+        ? sampleRate
+        : 48000;
+
+    // 1. 降採樣至 ~16kHz（最多取最近 1024 樣本，單幀 CPU < 0.3ms）
+    const decimate = Math.max(1, Math.round(srcRate / 16000));
+    const effectiveRate = srcRate / decimate;
+    const totalDown = Math.floor(float32Samples.length / decimate);
+    const n = Math.min(1024, totalDown);
+    if (n < 64) {
+      const rmsOnly = computeRms(float32Samples);
+      return { rms: rmsOnly, f0: null, confidence: 0, voiced: false, hfRatio: 0 };
+    }
+
+    const startOffset = (totalDown - n) * decimate;
+    const buf = new Float32Array(n);
+    let mean = 0;
+    for (let i = 0; i < n; i++) {
+      const v = float32Samples[startOffset + i * decimate];
+      const safe = Number.isFinite(v) ? v : 0;
+      buf[i] = safe;
+      mean += safe;
+    }
+    mean /= n;
+
+    let sumSq = 0;
+    let diffSq = 0;
+    for (let i = 0; i < n; i++) {
+      const v = buf[i] - mean;
+      buf[i] = v;
+      sumSq += v * v;
+      if (i > 0) {
+        const d = v - buf[i - 1];
+        diffSq += d * d;
+      }
+    }
+    const rms = Math.sqrt(sumSq / n);
+    const hfRatio = sumSq > 1e-9 ? Math.max(0, Math.min(1, diffSq / (4 * sumSq))) : 0;
+
+    // 無聲／極低能量短路：絕不把靜音當作有效音高
+    if (rms < 0.015) {
+      return { rms, f0: null, confidence: 0, voiced: false, hfRatio };
+    }
+
+    const minLag = Math.max(16, Math.floor(effectiveRate / 420));
+    const maxLag = Math.min(Math.floor(n / 2) - 1, Math.ceil(effectiveRate / 75));
+    if (maxLag <= minLag) {
+      return { rms, f0: null, confidence: 0, voiced: false, hfRatio };
+    }
+
+    const corr = new Float32Array(maxLag + 1);
+    let bestLag = -1;
+    let bestCorr = -1;
+    const windowLen = n - maxLag;
+
+    for (let lag = minLag; lag <= maxLag; lag++) {
+      let num = 0;
+      let e1 = 0;
+      let e2 = 0;
+      for (let i = 0; i < windowLen; i++) {
+        const a = buf[i];
+        const b = buf[i + lag];
+        num += a * b;
+        e1 += a * a;
+        e2 += b * b;
+      }
+      const denom = Math.sqrt(e1 * e2);
+      const r = denom > 1e-9 ? num / denom : 0;
+      corr[lag] = r;
+      if (r > bestCorr) {
+        bestCorr = r;
+        bestLag = lag;
+      }
+    }
+
+    const confidence = Math.max(0, Math.min(1, bestCorr));
+    if (bestLag < minLag || confidence < 0.72) {
+      return { rms, f0: null, confidence, voiced: false, hfRatio };
+    }
+
+    // 防止倍週期降八度誤判（octave-halving）：優先選取第一個達到峰值 92% 以上的局部極大值作為真正基頻
+    const firstPeakThreshold = Math.max(0.72, bestCorr * 0.92);
+    let chosenLag = bestLag;
+    for (let lag = minLag + 1; lag < maxLag; lag++) {
+      if (
+        corr[lag] >= firstPeakThreshold &&
+        corr[lag] >= corr[lag - 1] &&
+        corr[lag] >= corr[lag + 1]
+      ) {
+        chosenLag = lag;
+        break;
+      }
+    }
+
+    // 拋物線內插細化 lag 精度
+    let refinedLag = chosenLag;
+    if (chosenLag > minLag && chosenLag < maxLag) {
+      const y0 = corr[chosenLag - 1];
+      const y1 = corr[chosenLag];
+      const y2 = corr[chosenLag + 1];
+      const denom = y0 - 2 * y1 + y2;
+      if (Math.abs(denom) > 1e-9) {
+        const shift = (0.5 * (y0 - y2)) / denom;
+        if (Math.abs(shift) <= 0.5) {
+          refinedLag = chosenLag + shift;
+        }
+      }
+    }
+
+    const f0 = Math.round((effectiveRate / refinedLag) * 10) / 10;
+    if (!Number.isFinite(f0) || f0 < 75 || f0 > 420) {
+      return { rms, f0: null, confidence: 0, voiced: false, hfRatio };
+    }
+
+    return { rms, f0, confidence, voiced: true, hfRatio };
+  }
+
+  /**
    * 將瀏覽器 AudioContext 取樣率（常見 44.1kHz / 48kHz）線性降採樣為 16kHz PCM16
    */
   function downsampleFloat32ToInt16(float32Samples, inputSampleRate, targetSampleRate) {
@@ -338,6 +466,7 @@
 
   const api = {
     computeRms,
+    estimateRealtimeProsodyFrame,
     downsampleFloat32ToInt16,
     parseDeepgramPayload,
     buildDeepgramWsUrl,

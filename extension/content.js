@@ -964,6 +964,10 @@
           st.blur = m.blur;
           st.fx = m.fx;
           st.fxAmt = m.fxAmt;
+          if (typeof m.ml === 'number') st.ml = m.ml;
+          if (typeof m.stRel === 'number') st.stRel = m.stRel;
+          if (typeof m.warpStrength === 'number') st.warpStrength = m.warpStrength;
+          if (typeof m.endSec === 'number') st.endSec = m.endSec;
           if (m.fx === 'spiky' && (!prevStates[i] || prevStates[i].fx !== 'spiky')) {
             spikeTriggeredAtMs = now;
           }
@@ -1007,7 +1011,13 @@
       asrActive = true;
       selfNormalizer.push(msg.rms);
       if (acousticRing) {
-        acousticRing.push(msg.timestampMs || Date.now(), msg.rms, 0.25);
+        const realHf =
+          typeof msg.hfRatio === 'number' && Number.isFinite(msg.hfRatio) ? msg.hfRatio : 0;
+        acousticRing.push(msg.timestampMs || Date.now(), msg.rms, realHf, {
+          f0: typeof msg.f0 === 'number' ? msg.f0 : null,
+          confidence: typeof msg.confidence === 'number' ? msg.confidence : 0,
+          voiced: Boolean(msg.voiced),
+        });
       }
       return;
     }

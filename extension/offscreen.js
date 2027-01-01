@@ -96,17 +96,28 @@
     const AdapterApi = globalThis.ShysAsrAdapter;
     if (!AdapterApi) return;
 
-    const rms = AdapterApi.computeRms(float32Samples);
     const now = performance.now();
+    let rms = 0;
     if (now - lastAcousticSentAt >= 33) {
       lastAcousticSentAt = now;
+      const prosody =
+        typeof AdapterApi.estimateRealtimeProsodyFrame === 'function'
+          ? AdapterApi.estimateRealtimeProsodyFrame(float32Samples, sampleRate)
+          : { rms: AdapterApi.computeRms(float32Samples), f0: null, confidence: 0, voiced: false, hfRatio: 0 };
+      rms = prosody.rms;
       sendRuntimeMsg({
         type: 'SHYS_ASR_ACOUSTIC',
         tabId: activeTabId,
         generationId: activeGenerationId,
-        rms,
+        rms: prosody.rms,
+        hfRatio: prosody.hfRatio,
+        f0: prosody.f0,
+        confidence: prosody.confidence,
+        voiced: prosody.voiced,
         timestampMs: Date.now(),
       });
+    } else {
+      rms = AdapterApi.computeRms(float32Samples);
     }
 
     if (asrAdapter) {
