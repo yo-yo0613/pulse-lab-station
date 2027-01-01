@@ -1615,9 +1615,146 @@ var ShysSubtitleRenderer = (function(exports) {
 			h
 		};
 	}
+	var WHOLE_LINE_LIQUIFY_DEFAULTS = Object.freeze({
+		brushRadiusFactor: 1.3,
+		slopeGain: .45,
+		gridStepPx: 6,
+		cutoffMultiplier: 2.4,
+		minActiveDisplacementPx: .15
+	});
+	/**
+	* 完整移植自《SHYS語調液化規格.json》之整句高斯筆刷計算（lineDraw 核心）：
+	* - 依前後字相對音高斜率（slope）產生整句連貫推力 ct = clamp(slope,-4,4)/4 * warpOutMax * slopeGain * ap
+	* - 疊加字內音高起伏推力 a = warpStrengthPx * ease(p) 與中文二聲/四聲偏置 toneBias (-0.6 / +0.6)
+	* - 筆刷半徑 r = fontSize * (0.7 + 0.6 * tex) + 8，字與字之間筆刷重疊形成連續語調曲線
+	*/
+	function buildWholeLineLiquifyBrushes(chars, options) {
+		if (!chars || chars.length === 0) return [];
+		const warpOutMax = typeof options?.warpOutMax === "number" && Number.isFinite(options.warpOutMax) ? options.warpOutMax : 20;
+		const tex = typeof options?.tex === "number" && Number.isFinite(options.tex) ? options.tex : WHOLE_LINE_LIQUIFY_DEFAULTS.brushRadiusFactor;
+		const slopeGain = typeof options?.slopeGain === "number" && Number.isFinite(options.slopeGain) ? options.slopeGain : WHOLE_LINE_LIQUIFY_DEFAULTS.slopeGain;
+		const seedOffset = typeof options?.seedOffset === "number" && Number.isFinite(options.seedOffset) ? options.seedOffset : 0;
+		const minActive = typeof options?.minActiveDisplacementPx === "number" && Number.isFinite(options.minActiveDisplacementPx) ? options.minActiveDisplacementPx : WHOLE_LINE_LIQUIFY_DEFAULTS.minActiveDisplacementPx;
+		const includeInactive = Boolean(options?.includeInactive);
+		const sv = chars.map((c) => Number.isFinite(c.stRel) ? c.stRel : 0);
+		const result = [];
+		for (let j = 0; j < chars.length; j++) {
+			const c = chars[j];
+			const p = typeof c.progress === "number" && Number.isFinite(c.progress) ? c.progress : 1;
+			const ap = typeof c.appearAlpha === "number" && Number.isFinite(c.appearAlpha) ? c.appearAlpha : 1;
+			const a = c.warpStrengthPx > 0 ? c.warpStrengthPx * shysEase(p) : 0;
+			const j0 = Math.max(0, j - 1);
+			const j1 = Math.min(chars.length - 1, j + 1);
+			const slope = (sv[j1] - sv[j0]) / (j1 - j0 || 1);
+			const slopePushPx = -(shysClamp(slope, -4, 4) / 4 * warpOutMax * slopeGain * ap);
+			const phaseRad = shysRnd(j * 7 + 3 + seedOffset) * 6.283 + c.flowSec * (j % 2 ? 1.3 : -1.1);
+			const tb = c.tone === 2 ? -.6 : c.tone === 4 ? .6 : 0;
+			const dx = a * Math.cos(phaseRad) * .8;
+			const dy = slopePushPx + a * (tb + Math.sin(phaseRad) * .8);
+			const r = c.fontSizePx * (.7 + .6 * tex) + 8;
+			const active = Math.abs(dx) + Math.abs(dy) > minActive;
+			if (active || includeInactive) result.push({
+				cx: c.cx,
+				cy: c.cy,
+				r,
+				dx,
+				dy,
+				slope,
+				slopePushPx,
+				phaseRad,
+				active
+			});
+		}
+		return result;
+	}
+	/**
+	* 完整移植自《SHYS語調液化規格.json》之整句高斯位移場變形（bilinear 雙線性取樣）：
+	* - 嚴格保留來源像素 RGB 與黑色描邊（alpha 加權平均），不覆寫為純白
+	* - 格點步距預設 6px，筆刷截斷半徑 2.4 * r
+	*/
+	function applyWholeLineLiquify(srcCanvas, outCanvas, brushes, left, top, width, q, gridStep = WHOLE_LINE_LIQUIFY_DEFAULTS.gridStepPx) {
+		const cw = srcCanvas.width;
+		const chh = srcCanvas.height;
+		outCanvas.width = cw;
+		outCanvas.height = chh;
+		const srcCtx = srcCanvas.getContext("2d", { willReadFrequently: true });
+		const outCtx = outCanvas.getContext("2d");
+		if (!srcCtx || !outCtx) return;
+		if (!brushes.length) {
+			outCtx.clearRect(0, 0, cw, chh);
+			outCtx.drawImage(srcCanvas, 0, 0);
+			return;
+		}
+		const gx = Math.ceil(width / gridStep) + 2;
+		const gy = Math.ceil(chh / q / gridStep) + 2;
+		const DX = new Float32Array(gx * gy);
+		const DY = new Float32Array(gx * gy);
+		for (const b of brushes) {
+			const r2 = b.r * b.r;
+			const e = b.r * WHOLE_LINE_LIQUIFY_DEFAULTS.cutoffMultiplier;
+			const i0 = Math.max(0, Math.floor((b.cx - left - e) / gridStep));
+			const i1 = Math.min(gx - 1, Math.ceil((b.cx - left + e) / gridStep));
+			const j0 = Math.max(0, Math.floor((b.cy - top - e) / gridStep));
+			const j1 = Math.min(gy - 1, Math.ceil((b.cy - top + e) / gridStep));
+			for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+				const X = left + i * gridStep - b.cx;
+				const Y = top + j * gridStep - b.cy;
+				const f = Math.exp(-(X * X + Y * Y) / r2);
+				DX[j * gx + i] += f * b.dx;
+				DY[j * gx + i] += f * b.dy;
+			}
+		}
+		const sdData = srcCtx.getImageData(0, 0, cw, chh).data;
+		const im = outCtx.createImageData(cw, chh);
+		const o = im.data;
+		for (let py = 0; py < chh; py++) {
+			const ly = py / q;
+			const v = ly / gridStep;
+			const j = Math.floor(v);
+			const fv0 = v - j;
+			for (let px = 0; px < cw; px++) {
+				const lx = px / q;
+				const u = lx / gridStep;
+				const i = Math.floor(u);
+				const fu0 = u - i;
+				const k0 = j * gx + i;
+				if (k0 + gx + 1 >= DX.length) continue;
+				const dx = (DX[k0] * (1 - fu0) + DX[k0 + 1] * fu0) * (1 - fv0) + (DX[k0 + gx] * (1 - fu0) + DX[k0 + gx + 1] * fu0) * fv0;
+				const dy = (DY[k0] * (1 - fu0) + DY[k0 + 1] * fu0) * (1 - fv0) + (DY[k0 + gx] * (1 - fu0) + DY[k0 + gx + 1] * fu0) * fv0;
+				const sx = (lx - dx) * q;
+				const sy = (ly - dy) * q;
+				const x0 = Math.floor(sx);
+				const y0 = Math.floor(sy);
+				const ax = sx - x0;
+				const ay = sy - y0;
+				if (x0 < 0 || y0 < 0 || x0 >= cw - 1 || y0 >= chh - 1) continue;
+				const p0 = (y0 * cw + x0) * 4;
+				const p1 = p0 + 4;
+				const p2 = p0 + cw * 4;
+				const p3 = p2 + 4;
+				const w0 = (1 - ax) * (1 - ay);
+				const w1 = ax * (1 - ay);
+				const w2 = (1 - ax) * ay;
+				const w3 = ax * ay;
+				const a0 = sdData[p0 + 3] * w0;
+				const a1 = sdData[p1 + 3] * w1;
+				const a2 = sdData[p2 + 3] * w2;
+				const a3 = sdData[p3 + 3] * w3;
+				const A = a0 + a1 + a2 + a3;
+				if (A < .5) continue;
+				const q4 = (py * cw + px) * 4;
+				o[q4] = (sdData[p0] * a0 + sdData[p1] * a1 + sdData[p2] * a2 + sdData[p3] * a3) / A;
+				o[q4 + 1] = (sdData[p0 + 1] * a0 + sdData[p1 + 1] * a1 + sdData[p2 + 1] * a2 + sdData[p3 + 1] * a3) / A;
+				o[q4 + 2] = (sdData[p0 + 2] * a0 + sdData[p1 + 2] * a1 + sdData[p2 + 2] * a2 + sdData[p3 + 2] * a3) / A;
+				o[q4 + 3] = A;
+			}
+		}
+		outCtx.putImageData(im, 0, 0);
+	}
 	//#endregion
 	//#region src/shared/subtitleRenderer.ts
 	var sharedFxCanvas = null;
+	var sharedLineWarpCanvas = null;
 	function buildCanvasFilterCss(config) {
 		const cfg = sanitizeConfig(config);
 		const parts = [];
@@ -1652,6 +1789,7 @@ var ShysSubtitleRenderer = (function(exports) {
 		const coh = cfg.coordination;
 		const sizeRule = findRuleById(cfg.rules, "size");
 		const crackRule = findRuleById(cfg.rules, "crack");
+		const warpRule = findRuleById(cfg.rules, "warp");
 		const minFontPx = sizeRule.on ? Math.max(16, Math.round((sizeRule.outMin ?? 38) * .55 * fontScale)) : 18;
 		const maxFontPx = sizeRule.on ? Math.max(minFontPx + 8, Math.round((sizeRule.outMax ?? 100) * .74 * fontScale)) : Math.round(74 * fontScale);
 		const baseSize = shysClamp(Math.round(W * .038 * fontScale), minFontPx, Math.min(maxFontPx, 76));
@@ -1660,6 +1798,7 @@ var ShysSubtitleRenderer = (function(exports) {
 		const letterGap = cfg.typography.letterSpacingPx;
 		const globalOpacity = shysClamp(cfg.typography.opacityPct / 100, .2, 1);
 		const animEnabled = cfg.animation.enabled;
+		const useWholeLineLiquify = animEnabled && coh.lineWarp && warpRule.on && charStates.some((st) => typeof st.stRel === "number" || (st.warpStrength || 0) > 0);
 		const speedMul = cfg.animation.speedPct / 100;
 		const intensityMul = cfg.animation.intensityPct / 100;
 		const crackScale = crackRule.on ? shysClamp((crackRule.outMax || 1.6) / 1.6, .2, 2) : 0;
@@ -1779,7 +1918,7 @@ var ShysSubtitleRenderer = (function(exports) {
 				const amt = shysClamp(st.fxAmt * intensityMul * crackScale * spikeMul, .2, 1.45);
 				const dim = drawSpikyGlyph(scratchCanvas, st.ch, drawSz, drawWeight, amt, charT, st.idx + 3, activeFontFamily, rgb, activeProfile);
 				ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
-			} else if (effectiveFx === "liquify") {
+			} else if (effectiveFx === "liquify" && !useWholeLineLiquify) {
 				const dim = drawLiquifyGlyph(scratchCanvas, st.ch, drawSz, drawWeight, shysClamp(st.fxAmt * intensityMul * morphMul, .5, 24), charT, st.idx + 7, shysClamp(coh.tex, .5, 2.5), activeFontFamily, rgb, activeProfile);
 				ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
 			} else if (effectiveFx === "ripple") {
@@ -1807,18 +1946,51 @@ var ShysSubtitleRenderer = (function(exports) {
 			ctx.restore();
 		}
 		ctx.restore();
+		if (useWholeLineLiquify && ctx.canvas) {
+			const brushes = buildWholeLineLiquifyBrushes(positions.filter((p) => p.st.ch && p.st.ch.trim()).map((p) => {
+				const age = Math.max(0, (now - (p.st.bornAt || now)) / 1e3);
+				const holdProgress = isHoldMode ? shysClamp(age / holdDurSec, 0, 1) : 1;
+				const flowSec = typeof p.st.endSec === "number" && Number.isFinite(p.st.endSec) ? p.st.endSec : isHoldMode ? holdDurSec : T;
+				return {
+					cx: p.cx,
+					cy: baseY + p.yOff + p.baseAlignOff,
+					fontSizePx: p.drawSz,
+					stRel: typeof p.st.stRel === "number" ? p.st.stRel : 0,
+					warpStrengthPx: (p.st.warpStrength || 0) * fitScale * intensityMul,
+					tone: p.st.tone,
+					flowSec,
+					progress: holdProgress,
+					appearAlpha: shysClamp(p.st.alpha, 0, 1)
+				};
+			}), {
+				warpOutMax: warpRule.outMax,
+				tex: coh.tex
+			});
+			if (brushes.length > 0) {
+				const warpCanvas = sharedLineWarpCanvas || (sharedLineWarpCanvas = document.createElement("canvas"));
+				applyWholeLineLiquify(ctx.canvas, warpCanvas, brushes, 0, 0, W, dpr || 1, WHOLE_LINE_LIQUIFY_DEFAULTS.gridStepPx);
+				ctx.save();
+				ctx.setTransform(1, 0, 0, 1, 0, 0);
+				ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+				ctx.drawImage(warpCanvas, 0, 0);
+				ctx.restore();
+			}
+		}
 	}
 	var ShysSubtitleRendererApi = {
 		shysRnd,
 		shysEase,
 		PERFORMANCE_PROFILES,
 		EFFECT_REGISTRY,
+		WHOLE_LINE_LIQUIFY_DEFAULTS,
 		buildCanvasFilterCss,
 		getGlyphMask,
 		drawSpikyGlyph,
 		drawRippleGlyph,
 		drawBulgeGlyph,
 		drawLiquifyGlyph,
+		buildWholeLineLiquifyBrushes,
+		applyWholeLineLiquify,
 		computeCharAdvancePx,
 		measureCharVisualUnits,
 		measureTextVisualUnits,

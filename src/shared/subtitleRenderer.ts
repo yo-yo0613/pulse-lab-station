@@ -8,6 +8,8 @@ import {
   measureTextVisualUnits,
 } from './subtitleRules';
 import {
+  applyWholeLineLiquify,
+  buildWholeLineLiquifyBrushes,
   drawBulgeGlyph,
   drawLiquifyGlyph,
   drawRippleGlyph,
@@ -19,6 +21,7 @@ import {
   shysClamp,
   shysEase,
   shysRnd,
+  WHOLE_LINE_LIQUIFY_DEFAULTS,
   type GlyphPerformanceProfile,
 } from './glyphFxCore';
 
@@ -42,6 +45,10 @@ export interface SubtitleCharState {
   fontOverride?: string;
   fx: 'none' | 'spiky' | 'ripple' | 'bulge' | 'liquify' | string;
   fxAmt: number;
+  stRel?: number;
+  warpStrength?: number;
+  tone?: number;
+  endSec?: number;
 }
 
 export interface RenderSubtitleFrameParams {
@@ -60,6 +67,7 @@ export interface RenderSubtitleFrameParams {
 }
 
 let sharedFxCanvas: HTMLCanvasElement | null = null;
+let sharedLineWarpCanvas: HTMLCanvasElement | null = null;
 
 export function buildCanvasFilterCss(config?: unknown): string {
   const cfg: SubtitleConfig = sanitizeConfig(config);
@@ -122,6 +130,7 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
   const coh = cfg.coordination;
   const sizeRule = findRuleById(cfg.rules, 'size');
   const crackRule = findRuleById(cfg.rules, 'crack');
+  const warpRule = findRuleById(cfg.rules, 'warp');
   const minFontPx = sizeRule.on
     ? Math.max(16, Math.round((sizeRule.outMin ?? 38) * 0.55 * fontScale))
     : 18;
@@ -134,6 +143,11 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
   const letterGap = cfg.typography.letterSpacingPx;
   const globalOpacity = shysClamp(cfg.typography.opacityPct / 100, 0.2, 1);
   const animEnabled = cfg.animation.enabled;
+  const useWholeLineLiquify =
+    animEnabled &&
+    coh.lineWarp &&
+    warpRule.on &&
+    charStates.some((st) => typeof st.stRel === 'number' || (st.warpStrength || 0) > 0);
   const speedMul = cfg.animation.speedPct / 100;
   const intensityMul = cfg.animation.intensityPct / 100;
   const crackScale = crackRule.on ? shysClamp((crackRule.outMax || 1.6) / 1.6, 0.2, 2.0) : 0;
@@ -304,7 +318,7 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
         activeProfile
       );
       ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
-    } else if (effectiveFx === 'liquify') {
+    } else if (effectiveFx === 'liquify' && !useWholeLineLiquify) {
       const dim = drawLiquifyGlyph(
         scratchCanvas,
         st.ch,
@@ -367,6 +381,56 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
   }
 
   ctx.restore();
+
+  // 協調規則 lineWarp：Shared Core 整句高斯筆刷液化（保留來源 RGB 與黑色描邊，網頁與外掛共用同一演算法）
+  if (useWholeLineLiquify && ctx.canvas) {
+    const brushInputs = positions
+      .filter((p) => p.st.ch && p.st.ch.trim())
+      .map((p) => {
+        const age = Math.max(0, (now - (p.st.bornAt || now)) / 1000);
+        const holdProgress = isHoldMode ? shysClamp(age / holdDurSec, 0, 1) : 1;
+        const flowSec =
+          typeof p.st.endSec === 'number' && Number.isFinite(p.st.endSec)
+            ? p.st.endSec
+            : isHoldMode
+              ? holdDurSec
+              : T;
+        return {
+          cx: p.cx,
+          cy: baseY + p.yOff + p.baseAlignOff,
+          fontSizePx: p.drawSz,
+          stRel: typeof p.st.stRel === 'number' ? p.st.stRel : 0,
+          warpStrengthPx: (p.st.warpStrength || 0) * fitScale * intensityMul,
+          tone: p.st.tone,
+          flowSec,
+          progress: holdProgress,
+          appearAlpha: shysClamp(p.st.alpha, 0, 1),
+        };
+      });
+    const brushes = buildWholeLineLiquifyBrushes(brushInputs, {
+      warpOutMax: warpRule.outMax,
+      tex: coh.tex,
+    });
+    if (brushes.length > 0) {
+      const warpCanvas =
+        sharedLineWarpCanvas || (sharedLineWarpCanvas = document.createElement('canvas'));
+      applyWholeLineLiquify(
+        ctx.canvas,
+        warpCanvas,
+        brushes,
+        0,
+        0,
+        W,
+        dpr || 1,
+        WHOLE_LINE_LIQUIFY_DEFAULTS.gridStepPx
+      );
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+      ctx.drawImage(warpCanvas, 0, 0);
+      ctx.restore();
+    }
+  }
 }
 
 export const ShysSubtitleRendererApi = {
@@ -374,12 +438,15 @@ export const ShysSubtitleRendererApi = {
   shysEase,
   PERFORMANCE_PROFILES,
   EFFECT_REGISTRY,
+  WHOLE_LINE_LIQUIFY_DEFAULTS,
   buildCanvasFilterCss,
   getGlyphMask,
   drawSpikyGlyph,
   drawRippleGlyph,
   drawBulgeGlyph,
   drawLiquifyGlyph,
+  buildWholeLineLiquifyBrushes,
+  applyWholeLineLiquify,
   computeCharAdvancePx,
   measureCharVisualUnits,
   measureTextVisualUnits,

@@ -9,6 +9,9 @@
  */
 
 import { findRuleById, mapRuleValue, selectCharEffectsByBudget } from '../shared/subtitleRules';
+import { applyWholeLineLiquify, type LiquifyBrush } from '../shared/glyphFxCore';
+
+export { applyWholeLineLiquify, type LiquifyBrush };
 
 export interface ShysExactRule {
   id: string;
@@ -83,14 +86,6 @@ export interface ShysExactVisual {
   rot: number;
   weight: number;
   light: boolean;
-}
-
-export interface LiquifyBrush {
-  cx: number;
-  cy: number;
-  r: number;
-  dx: number;
-  dy: number;
 }
 
 const BKEY: Record<string, 'crack' | 'pr' | 'breath' | 'vib' | 'shake'> = {
@@ -290,112 +285,4 @@ export function computeVisualExact(
     weight: em ? wt.outMax : wt.on ? (wt.outMin ?? 500) : 700,
     light: c.tone === 0,
   };
-}
-
-/**
- * 原碼完整移植 lineDraw 的高斯筆刷整句液化變形核心（bilinear 內插）
- */
-export function applyWholeLineLiquify(
-  srcCanvas: HTMLCanvasElement,
-  outCanvas: HTMLCanvasElement,
-  brushes: LiquifyBrush[],
-  left: number,
-  top: number,
-  width: number,
-  q: number,
-  gridStep = 6
-): void {
-  const cw = srcCanvas.width;
-  const chh = srcCanvas.height;
-  outCanvas.width = cw;
-  outCanvas.height = chh;
-  const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
-  const outCtx = outCanvas.getContext('2d');
-  if (!srcCtx || !outCtx) return;
-
-  if (!brushes.length) {
-    outCtx.clearRect(0, 0, cw, chh);
-    outCtx.drawImage(srcCanvas, 0, 0);
-    return;
-  }
-
-  const gx = Math.ceil(width / gridStep) + 2;
-  const gy = Math.ceil(chh / q / gridStep) + 2;
-  const DX = new Float32Array(gx * gy);
-  const DY = new Float32Array(gx * gy);
-
-  for (const b of brushes) {
-    const r2 = b.r * b.r;
-    const e = b.r * 2.4;
-    const i0 = Math.max(0, Math.floor((b.cx - left - e) / gridStep));
-    const i1 = Math.min(gx - 1, Math.ceil((b.cx - left + e) / gridStep));
-    const j0 = Math.max(0, Math.floor((b.cy - top - e) / gridStep));
-    const j1 = Math.min(gy - 1, Math.ceil((b.cy - top + e) / gridStep));
-    for (let j = j0; j <= j1; j++) {
-      for (let i = i0; i <= i1; i++) {
-        const X = left + i * gridStep - b.cx;
-        const Y = top + j * gridStep - b.cy;
-        const f = Math.exp(-(X * X + Y * Y) / r2);
-        DX[j * gx + i] += f * b.dx;
-        DY[j * gx + i] += f * b.dy;
-      }
-    }
-  }
-
-  const sdData = srcCtx.getImageData(0, 0, cw, chh).data;
-  const im = outCtx.createImageData(cw, chh);
-  const o = im.data;
-
-  for (let py = 0; py < chh; py++) {
-    const ly = py / q;
-    const v = ly / gridStep;
-    const j = Math.floor(v);
-    const fv0 = v - j;
-    for (let px = 0; px < cw; px++) {
-      const lx = px / q;
-      const u = lx / gridStep;
-      const i = Math.floor(u);
-      const fu0 = u - i;
-      const k0 = j * gx + i;
-      if (k0 + gx + 1 >= DX.length) continue;
-
-      const dx =
-        (DX[k0] * (1 - fu0) + DX[k0 + 1] * fu0) * (1 - fv0) +
-        (DX[k0 + gx] * (1 - fu0) + DX[k0 + gx + 1] * fu0) * fv0;
-      const dy =
-        (DY[k0] * (1 - fu0) + DY[k0 + 1] * fu0) * (1 - fv0) +
-        (DY[k0 + gx] * (1 - fu0) + DY[k0 + gx + 1] * fu0) * fv0;
-
-      const sx = (lx - dx) * q;
-      const sy = (ly - dy) * q;
-      const x0 = Math.floor(sx);
-      const y0 = Math.floor(sy);
-      const ax = sx - x0;
-      const ay = sy - y0;
-      if (x0 < 0 || y0 < 0 || x0 >= cw - 1 || y0 >= chh - 1) continue;
-
-      const p0 = (y0 * cw + x0) * 4;
-      const p1 = p0 + 4;
-      const p2 = p0 + cw * 4;
-      const p3 = p2 + 4;
-      const w0 = (1 - ax) * (1 - ay);
-      const w1 = ax * (1 - ay);
-      const w2 = (1 - ax) * ay;
-      const w3 = ax * ay;
-
-      const a0 = sdData[p0 + 3] * w0;
-      const a1 = sdData[p1 + 3] * w1;
-      const a2 = sdData[p2 + 3] * w2;
-      const a3 = sdData[p3 + 3] * w3;
-      const A = a0 + a1 + a2 + a3;
-      if (A < 0.5) continue;
-
-      const q4 = (py * cw + px) * 4;
-      o[q4] = 255;
-      o[q4 + 1] = 255;
-      o[q4 + 2] = 255;
-      o[q4 + 3] = A;
-    }
-  }
-  outCtx.putImageData(im, 0, 0);
 }

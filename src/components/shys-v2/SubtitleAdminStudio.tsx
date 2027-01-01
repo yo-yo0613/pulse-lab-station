@@ -36,7 +36,6 @@ import { buildCanvasFilterCss, renderSubtitleFrame, type SubtitleCharState } fro
 import { EXTENSION_REALTIME_PROFILE, WEB_QUALITY_PROFILE } from '../../shared/glyphFxCore';
 import {
   analyzeTakeExact,
-  applyWholeLineLiquify,
   computeVisualExact,
   type ShysAnalyzedChar,
   type ShysRawChar,
@@ -214,6 +213,10 @@ export function buildOfflinePreviewStates(
       fontOverride,
       fx,
       fxAmt,
+      stRel: node.stRel,
+      warpStrength: v.warp,
+      tone: node.tone,
+      endSec: node.end,
     };
   });
 }
@@ -308,7 +311,6 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const lineWarpCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const rightPanelRef = useRef<HTMLElement | null>(null);
   const spikeAtRef = useRef<number | null>(performance.now());
@@ -472,9 +474,6 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
     if (!fxCanvasRef.current) {
       fxCanvasRef.current = document.createElement('canvas');
     }
-    if (!lineWarpCanvasRef.current) {
-      lineWarpCanvasRef.current = document.createElement('canvas');
-    }
     let rafId = 0;
     const loop = () => {
       const cv = canvasRef.current;
@@ -516,38 +515,6 @@ export const SubtitleAdminStudio: React.FC<SubtitleAdminStudioProps> = ({ onBack
           fxCanvas: fxCanvasRef.current,
           profile: profileMode === 'web' ? WEB_QUALITY_PROFILE : EXTENSION_REALTIME_PROFILE,
         });
-
-        // 協調規則 lineWarp：直接呼叫既有 applyWholeLineLiquify（不重寫演算法；hold 模式下定格最終筆刷形狀）
-        const warpStates = previewStatesRef.current.filter((st) => st.fx === 'liquify' && st.fxAmt > 0);
-        if (
-          config.animation.enabled &&
-          config.coordination.lineWarp &&
-          warpStates.length > 0 &&
-          lineWarpCanvasRef.current
-        ) {
-          const isHold = config.animation.playbackMode === 'hold';
-          const holdDurMs = Math.max(
-            140,
-            config.animation.durationMs / Math.max(0.3, config.animation.speedPct / 100)
-          );
-          const brushes = warpStates.map((st) => {
-            const ageMs = Math.max(0, now - (st.bornAt || now));
-            const phase = isHold ? Math.min(ageMs, holdDurMs) : now;
-            return {
-              cx: (cssW / (previewStatesRef.current.length + 1)) * (st.idx + 1),
-              cy: cssH * 0.62 + st.yOff,
-              r: Math.max(22, 34 * config.coordination.tex),
-              dx: Math.sin(phase / 360 + st.idx) * Math.min(14, st.fxAmt * 0.7),
-              dy: Math.cos(phase / 420 + st.idx) * Math.min(10, st.fxAmt * 0.5),
-            };
-          });
-          applyWholeLineLiquify(cv, lineWarpCanvasRef.current, brushes, 0, 0, cssW, dpr, 8);
-          ctx.save();
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          ctx.clearRect(0, 0, tw, th);
-          ctx.drawImage(lineWarpCanvasRef.current, 0, 0);
-          ctx.restore();
-        }
       }
       rafId = requestAnimationFrame(loop);
     };

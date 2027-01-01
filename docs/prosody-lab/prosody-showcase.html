@@ -1,0 +1,579 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SHYS 語調（Prosody）7 種情境對照展示包｜Shared Core 實渲染</title>
+    <style>
+      :root {
+        --bg: #0b0d12;
+        --panel: #141822;
+        --border: rgba(255, 255, 255, 0.14);
+        --text: #f3f6fb;
+        --muted: #98a3b8;
+        --accent: #ffffff;
+        --warn-bg: rgba(245, 158, 11, 0.14);
+        --warn-border: rgba(245, 158, 11, 0.45);
+        --warn-text: #fcd34d;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 24px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+      }
+      .wrap {
+        max-width: 1200px;
+        margin: 0 auto;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 16px;
+        margin-bottom: 18px;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 22px;
+        letter-spacing: 0.02em;
+      }
+      .sub {
+        margin: 0;
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .badges {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 8px;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        border: 1px solid var(--border);
+        background: rgba(255, 255, 255, 0.06);
+      }
+      .badge.synthetic {
+        background: var(--warn-bg);
+        border-color: var(--warn-border);
+        color: var(--warn-text);
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      button {
+        border: 1px solid var(--border);
+        background: rgba(255, 255, 255, 0.08);
+        color: var(--text);
+        padding: 8px 14px;
+        border-radius: 10px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 140ms ease, transform 100ms ease;
+      }
+      button:hover {
+        background: rgba(255, 255, 255, 0.16);
+      }
+      button.primary {
+        background: #ffffff;
+        color: #0b0d12;
+        border-color: #ffffff;
+      }
+      .tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 18px;
+      }
+      .tab-btn {
+        padding: 8px 14px;
+        border-radius: 999px;
+        font-size: 13px;
+      }
+      .tab-btn.active {
+        background: #ffffff;
+        color: #0b0d12;
+        border-color: #ffffff;
+      }
+      .scenario-meta {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 14px 16px;
+        margin-bottom: 18px;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+      }
+      .scenario-meta h2 {
+        margin: 0 0 4px;
+        font-size: 16px;
+      }
+      .scenario-meta p {
+        margin: 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+        gap: 16px;
+        margin-bottom: 18px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 14px;
+      }
+      .card-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 10px;
+      }
+      .card-title {
+        font-size: 14px;
+        font-weight: 700;
+      }
+      .card-tag {
+        font-size: 11px;
+        color: var(--muted);
+        border: 1px solid var(--border);
+        padding: 2px 8px;
+        border-radius: 999px;
+      }
+      .stage {
+        position: relative;
+        width: 100%;
+        height: 220px;
+        border-radius: 12px;
+        overflow: hidden;
+        background: radial-gradient(circle at 50% 60%, #1d2433 0%, #090b10 85%);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+      }
+      canvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+        margin-top: 10px;
+      }
+      th,
+      td {
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        padding: 6px 8px;
+        text-align: left;
+      }
+      th {
+        color: var(--muted);
+        font-weight: 600;
+      }
+      .diff-note {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 14px 16px;
+        font-size: 13px;
+        color: var(--muted);
+        line-height: 1.65;
+      }
+      .diff-note strong {
+        color: var(--text);
+      }
+      .err-box {
+        padding: 16px;
+        border-radius: 12px;
+        background: rgba(239, 68, 68, 0.16);
+        border: 1px solid rgba(239, 68, 68, 0.5);
+        color: #fecaca;
+        margin-bottom: 16px;
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div id="errBox" class="err-box"></div>
+      <header>
+        <div>
+          <h1>SHYS 語調（Prosody）7 種情境對照展示包</h1>
+          <p class="sub">
+            同一句「我是接體員」直接載入專案 Shared Core（<code>extension/subtitleConfig.js</code> +
+            <code>extension/subtitleRenderer.js</code>）真實算圖，不重複實作演算法。
+          </p>
+          <div class="badges">
+            <span class="badge synthetic">⚠ 聲學輸入：模擬語調測試資料（Synthetic Prosody Fixture）</span>
+            <span class="badge">渲染核心：Shared Core 實算（One-shot + Hold）</span>
+            <span class="badge">未修改正式 YouTube 外掛</span>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="replayBtn" class="primary" type="button">↻ 重播變形定格</button>
+          <button id="dlOrigBtn" type="button">⬇ 匯出原始 39 規則 JSON</button>
+          <button id="dlTunedBtn" type="button">⬇ 匯出調校版 39 規則 JSON</button>
+        </div>
+      </header>
+
+      <div id="tabs" class="tabs"></div>
+
+      <section class="scenario-meta">
+        <div>
+          <h2 id="scTitle">—</h2>
+          <p id="scDesc">—</p>
+        </div>
+        <div class="badge" id="scAcousticTag">—</div>
+      </section>
+
+      <section class="grid">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">A. 原始預設參數（Original 39 規則）</span>
+            <span class="card-tag">size 38–100px · y ±20px · sx 76–220%</span>
+          </div>
+          <div class="stage"><canvas id="canvasOrig"></canvas></div>
+          <table id="tableOrig"></table>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">B. 語調反差調校版（Tuned 39 規則）</span>
+            <span class="card-tag">size 34–96px · y ±34px · sx 80–200%</span>
+          </div>
+          <div class="stage"><canvas id="canvasTuned"></canvas></div>
+          <table id="tableTuned"></table>
+        </div>
+      </section>
+
+      <section class="diff-note">
+        <strong>資料來源誠實聲明：</strong>
+        上方兩張畫布皆由 <strong>Shared Core 實際渲染引擎</strong> 依完整 39 項規則即時繪製；但每個字的
+        <code>f0 / db / duration / gap / breath / crack</code> 數值為<strong>固定模擬語調測試資料（Synthetic Fixture）</strong>，
+        用以讓設計組員先確認「疑問上揚幅度、激動尖刺強度、低聲字級與拉長幅度」是否符合視覺期待。
+        真實 YouTube 即時串流目前尚未接上 F0 音高偵測與頻譜氣音特徵（詳見 Phase 2 技術設計文件）。
+      </section>
+    </div>
+
+    <script src="../../extension/subtitleConfig.js"></script>
+    <script src="../../extension/subtitleRenderer.js"></script>
+    <script>
+      (function () {
+        const ConfigMod = window.ShysSubtitleConfig;
+        const RendererMod = window.ShysSubtitleRenderer;
+        const errBox = document.getElementById('errBox');
+        if (!ConfigMod || !RendererMod) {
+          errBox.style.display = 'block';
+          errBox.textContent =
+            '找不到 Shared Core 腳本（../../extension/subtitleConfig.js 或 subtitleRenderer.js）。請確認從專案目錄 docs/prosody-lab/ 開啟此檔案。';
+          return;
+        }
+
+        // 1. 建立兩份完整 39 規則設定（Original vs. Tuned）
+        const origConfig = ConfigMod.cloneDefaultConfig();
+        origConfig.coordination.curve = false;
+
+        const tunedConfig = ConfigMod.cloneDefaultConfig();
+        tunedConfig.coordination.curve = false;
+        tunedConfig.animation.triggerThreshold = 1.95;
+        tunedConfig.animation.minBurstRms = 0.19;
+        tunedConfig.animation.scalePct = 145;
+        tunedConfig.coordination.smooth = 0.62;
+        const patchRule = (cfg, id, patch) => {
+          const r = cfg.rules.find((x) => x.id === id);
+          if (r) Object.assign(r, patch);
+        };
+        patchRule(tunedConfig, 'size', { outMin: 34, outMax: 96 });
+        patchRule(tunedConfig, 'y', { outMin: -34, outMax: 34 });
+        patchRule(tunedConfig, 'crack', { inMin: 0.18, outMax: 1.55 });
+        patchRule(tunedConfig, 'sx', { inMin: 0.65, inMax: 2.2, outMin: 80, outMax: 200 });
+
+        // 2. 同一句「我是接體員」的 7 種模擬語調測試資料（Synthetic Prosody Fixtures）
+        const SCENARIOS = [
+          {
+            id: 'flat',
+            label: '1. 平淡',
+            desc: '穩定音量與基頻、均勻字長；檢驗平淡語氣是否維持平穩純白定格、不誤觸強烈特效。',
+            tag: '模擬資料｜ΔdB ≈ 0 · Δst ≈ 0 · dRel ≈ 1.0',
+            chars: [
+              { c: '我', db: 0, stRel: 0, dRel: 1.0, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '是', db: 0.5, stRel: 0.2, dRel: 0.95, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '接', db: 1.0, stRel: 0.4, dRel: 1.0, gap: 0, crack: 0.05, breath: 0, fade: 0 },
+              { c: '體', db: 0.3, stRel: -0.2, dRel: 1.02, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '員', db: -0.4, stRel: -0.5, dRel: 1.05, gap: 0, crack: 0, breath: 0, fade: 0 },
+            ],
+          },
+          {
+            id: 'question',
+            label: '2. 疑問',
+            desc: '語尾「體→員」音高顯著上揚（+3 → +6.5 半音），檢驗疑問語氣的高低弧線是否清楚可辨。',
+            tag: '模擬資料｜尾字 Δst = +6.5 半音（上揚）',
+            chars: [
+              { c: '我', db: 0, stRel: -1.0, dRel: 0.95, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '是', db: 0.5, stRel: -0.4, dRel: 0.92, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '接', db: 1.5, stRel: 0.8, dRel: 1.0, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '體', db: 2.5, stRel: 3.2, dRel: 1.05, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '員', db: 3.5, stRel: 6.5, dRel: 1.18, gap: 0, crack: 0, breath: 0, fade: 0 },
+            ],
+          },
+          {
+            id: 'excited',
+            label: '3. 激動',
+            desc: '「接」「體」出現強烈瞬間重音（ΔdB +9~10, crack 0.82），檢驗尖刺與大小反差是否集中於焦點字。',
+            tag: '模擬資料｜焦點字 ΔdB = +10 · crack = 0.82',
+            chars: [
+              { c: '我', db: 1.5, stRel: 0.5, dRel: 0.9, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '是', db: 2.0, stRel: 1.0, dRel: 0.9, gap: 0, crack: 0.08, breath: 0, fade: 0 },
+              { c: '接', db: 10.0, stRel: 4.0, dRel: 1.15, gap: 0, crack: 0.82, breath: 0, fade: 0 },
+              { c: '體', db: 8.5, stRel: 3.0, dRel: 1.1, gap: 0, crack: 0.65, breath: 0, fade: 0 },
+              { c: '員', db: 3.0, stRel: 0.5, dRel: 1.05, gap: 0, crack: 0.1, breath: 0, fade: 0 },
+            ],
+          },
+          {
+            id: 'whisper',
+            label: '4. 低聲',
+            desc: '低相對音量（ΔdB -7~-8）搭配氣音成分（breath 0.75），檢驗字級收斂、透明度與柔和模糊。',
+            tag: '模擬資料｜ΔdB = -7.5 · breath = 0.75',
+            chars: [
+              { c: '我', db: -6.5, stRel: -1.5, dRel: 1.05, gap: 0, crack: 0, breath: 0.6, fade: 0 },
+              { c: '是', db: -7.0, stRel: -2.0, dRel: 1.0, gap: 0, crack: 0, breath: 0.7, fade: 0 },
+              { c: '接', db: -7.5, stRel: -2.2, dRel: 1.05, gap: 0, crack: 0, breath: 0.75, fade: 0 },
+              { c: '體', db: -8.0, stRel: -2.5, dRel: 1.1, gap: 0, crack: 0, breath: 0.8, fade: 0 },
+              { c: '員', db: -8.5, stRel: -3.0, dRel: 1.15, gap: 0, crack: 0, breath: 0.85, fade: 0 },
+            ],
+          },
+          {
+            id: 'falling',
+            label: '5. 語尾下降',
+            desc: '「體→員」音量驟降（ΔdB ≤ -4 觸發 fadeout 連鎖）且音高下沉（-5 半音），呈現氣息收尾。',
+            tag: '模擬資料｜尾字 ΔdB = -6.5 · Δst = -5.0（下沉漸弱）',
+            chars: [
+              { c: '我', db: 2.0, stRel: 1.5, dRel: 1.0, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '是', db: 1.5, stRel: 1.0, dRel: 1.0, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '接', db: 0.5, stRel: 0.0, dRel: 1.0, gap: 0, crack: 0, breath: 0.1, fade: 0 },
+              { c: '體', db: -4.0, stRel: -2.8, dRel: 0.95, gap: 0, crack: 0, breath: 0.35, fade: 1 },
+              { c: '員', db: -6.5, stRel: -5.0, dRel: 0.9, gap: 0, crack: 0, breath: 0.55, fade: 2 },
+            ],
+          },
+          {
+            id: 'elongated',
+            label: '6. 拉長語尾',
+            desc: '尾字「員」相對時長達句均 2.1 倍（dRel = 2.1），檢驗音長規則 sx 的橫向拉伸比例。',
+            tag: '模擬資料｜尾字 dRel = 2.1x（拉長）',
+            chars: [
+              { c: '我', db: 0.5, stRel: 0, dRel: 0.85, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '是', db: 0.5, stRel: 0.2, dRel: 0.85, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '接', db: 1.0, stRel: 0.5, dRel: 0.9, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '體', db: 1.2, stRel: 0.4, dRel: 0.95, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '員', db: 2.0, stRel: 0.2, dRel: 2.1, gap: 0.08, crack: 0, breath: 0, fade: 0 },
+            ],
+          },
+          {
+            id: 'fast',
+            label: '7. 快速說話',
+            desc: '整體語速加快、字長壓縮（dRel = 0.65~0.75），檢驗不誤觸拉長、保持緊湊易讀。',
+            tag: '模擬資料｜整體 dRel = 0.68x（快語速）',
+            chars: [
+              { c: '我', db: 1.2, stRel: 0.4, dRel: 0.68, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '是', db: 1.0, stRel: 0.6, dRel: 0.65, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '接', db: 2.2, stRel: 1.2, dRel: 0.72, gap: 0, crack: 0.1, breath: 0, fade: 0 },
+              { c: '體', db: 1.8, stRel: 0.8, dRel: 0.68, gap: 0, crack: 0, breath: 0, fade: 0 },
+              { c: '員', db: 1.4, stRel: 0.2, dRel: 0.7, gap: 0, crack: 0, breath: 0, fade: 0 },
+            ],
+          },
+        ];
+
+        // 3. 使用 Shared Core 規則映射建立 SubtitleCharState（與正式系統相同規則公式）
+        function buildStatesFromScenario(scenario, cfg, bornAtMs) {
+          const sizeR = ConfigMod.findRuleById(cfg.rules, 'size');
+          const yR = ConfigMod.findRuleById(cfg.rules, 'y');
+          const crackR = ConfigMod.findRuleById(cfg.rules, 'crack');
+          const sxR = ConfigMod.findRuleById(cfg.rules, 'sx');
+          const gapR = ConfigMod.findRuleById(cfg.rules, 'gap');
+          const blurR = ConfigMod.findRuleById(cfg.rules, 'blur');
+          const weightR = ConfigMod.findRuleById(cfg.rules, 'weight');
+          const basePx = 48;
+
+          let highlightUsed = 0;
+          return scenario.chars.map((item, idx) => {
+            const targetPx = sizeR.on ? ConfigMod.mapRuleValue(item.db, sizeR) : basePx;
+            const sizeMul = Math.max(0.55, Math.min(2.1, targetPx / basePx));
+            const yOff = yR.on ? -ConfigMod.mapRuleValue(item.stRel, yR) : 0;
+            const sxPct = sxR.on ? ConfigMod.mapRuleValue(item.dRel, sxR) : 100;
+            const sx = Math.max(0.7, Math.min(2.2, sxPct / 100));
+            const ml = gapR.on ? ConfigMod.mapRuleValue(item.gap, gapR) : 0;
+            const blur = blurR.on ? ConfigMod.mapRuleValue(item.breath, blurR) : 0;
+
+            const crackInMin = crackR.inMin ?? 0.15;
+            const allowCrack =
+              crackR.on &&
+              item.crack >= crackInMin &&
+              highlightUsed < (cfg.coordination.highlight || 2);
+            let fx = 'none';
+            let fxAmt = 0;
+            if (allowCrack) {
+              highlightUsed += 1;
+              fx = 'spiky';
+              fxAmt = Math.min(0.9, ConfigMod.mapRuleValue(item.crack, crackR) / 2.2);
+            }
+            const weight =
+              allowCrack && weightR.on ? weightR.outMax : cfg.typography.fontWeight || 600;
+            const alpha =
+              item.fade > 0
+                ? Math.max(0.38, 0.92 - item.fade * 0.24)
+                : item.db <= -6
+                  ? 0.72
+                  : 0.98;
+
+            return {
+              ch: item.c,
+              idx,
+              bornAt: bornAtMs + idx * 55,
+              sizeMul,
+              sx,
+              weight,
+              yOff,
+              ml,
+              rot: 0,
+              alpha,
+              blur,
+              fx,
+              fxAmt,
+              stRel: item.stRel,
+              warpStrength: item.stRel !== 0 ? Math.min(20, Math.abs(item.stRel) * 2.2) : 0,
+              tone: item.stRel >= 2 ? 2 : item.stRel <= -2 ? 4 : 1,
+              endSec: (idx + 1) * 0.22,
+              _px: Math.round(targetPx),
+            };
+          });
+        }
+
+        function renderTable(el, states) {
+          el.innerHTML =
+            '<thead><tr><th>字</th><th>字級</th><th>高低 yOff</th><th>字寬 sx</th><th>模糊</th><th>特效</th><th>透明度</th></tr></thead><tbody>' +
+            states
+              .map(
+                (s) =>
+                  `<tr><td><strong>${s.ch}</strong></td><td>${s._px}px</td><td>${s.yOff >= 0 ? '+' : ''}${Math.round(s.yOff)}px</td><td>${Math.round(s.sx * 100)}%</td><td>${s.blur.toFixed(1)}px</td><td>${s.fx}</td><td>${Math.round(s.alpha * 100)}%</td></tr>`
+              )
+              .join('') +
+            '</tbody>';
+        }
+
+        let activeId = SCENARIOS[0].id;
+        let bornAtMs = performance.now();
+        let origStates = [];
+        let tunedStates = [];
+        const fxCanvasA = document.createElement('canvas');
+        const fxCanvasB = document.createElement('canvas');
+
+        function selectScenario(id) {
+          activeId = id;
+          bornAtMs = performance.now();
+          const sc = SCENARIOS.find((s) => s.id === id) || SCENARIOS[0];
+          document.getElementById('scTitle').textContent = `${sc.label} — 「我是接體員」`;
+          document.getElementById('scDesc').textContent = sc.desc;
+          document.getElementById('scAcousticTag').textContent = sc.tag;
+          document.querySelectorAll('.tab-btn').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.id === id);
+          });
+          origStates = buildStatesFromScenario(sc, origConfig, bornAtMs);
+          tunedStates = buildStatesFromScenario(sc, tunedConfig, bornAtMs);
+          renderTable(document.getElementById('tableOrig'), origStates);
+          renderTable(document.getElementById('tableTuned'), tunedStates);
+        }
+
+        const tabsEl = document.getElementById('tabs');
+        SCENARIOS.forEach((sc) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'tab-btn';
+          btn.dataset.id = sc.id;
+          btn.textContent = sc.label;
+          btn.addEventListener('click', () => selectScenario(sc.id));
+          tabsEl.appendChild(btn);
+        });
+
+        document.getElementById('replayBtn').addEventListener('click', () => selectScenario(activeId));
+
+        function downloadJson(filename, text) {
+          const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          a.click();
+          URL.revokeObjectURL(url);
+        }
+
+        document.getElementById('dlOrigBtn').addEventListener('click', () => {
+          downloadJson(
+            'shys-config-original-backup.json',
+            ConfigMod.exportConfigJson(origConfig, 'SHYS 原始預設完整備份（39 規則）')
+          );
+        });
+        document.getElementById('dlTunedBtn').addEventListener('click', () => {
+          downloadJson(
+            'shys-config-prosody-tuned.json',
+            ConfigMod.exportConfigJson(tunedConfig, 'SHYS 語調反差調校版（完整 39 規則）')
+          );
+        });
+
+        function paintCanvas(canvasId, states, cfg, fxCanvas, now) {
+          const canvas = document.getElementById(canvasId);
+          const rect = canvas.getBoundingClientRect();
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const w = Math.max(360, Math.round(rect.width || 520));
+          const h = Math.max(180, Math.round(rect.height || 220));
+          if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+            canvas.width = Math.round(w * dpr);
+            canvas.height = Math.round(h * dpr);
+          }
+          const ctx = canvas.getContext('2d');
+          RendererMod.renderSubtitleFrame({
+            ctx,
+            width: w,
+            height: h,
+            dpr,
+            charStates: states,
+            now,
+            spikeEnv: { active: true, envelope: 1 },
+            dramaMode: 'demo',
+            config: cfg,
+            fxCanvas,
+          });
+        }
+
+        function loop(now) {
+          paintCanvas('canvasOrig', origStates, origConfig, fxCanvasA, now);
+          paintCanvas('canvasTuned', tunedStates, tunedConfig, fxCanvasB, now);
+          requestAnimationFrame(loop);
+        }
+
+        selectScenario('question');
+        requestAnimationFrame(loop);
+      })();
+    </script>
+  </body>
+</html>

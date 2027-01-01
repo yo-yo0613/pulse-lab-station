@@ -1,0 +1,221 @@
+{
+  "format": "shys-subtitle-config",
+  "schemaVersion": 1,
+  "name": "SHYS 語調反差調校版（完整 39 規則）",
+  "exportedAt": "2026-12-31T03:39:06.627Z",
+  "config": {
+    "schemaVersion": 1,
+    "typography": {
+      "fontFamily": "\"Noto Sans TC\", \"PingFang TC\", \"Microsoft JhengHei\", sans-serif",
+      "fontScalePct": 100,
+      "fontWeight": 600,
+      "color": "#FFFFFF",
+      "letterSpacingPx": 6,
+      "lineHeight": 1.25,
+      "positionBottomPct": 9,
+      "opacityPct": 100
+    },
+    "stroke": {
+      "enabled": true,
+      "color": "#000000",
+      "widthScalePct": 100
+    },
+    "shadow": {
+      "enabled": true,
+      "color": "#000000",
+      "intensityPct": 85,
+      "blurPx": 6,
+      "offsetXPx": 0,
+      "offsetYPx": 3
+    },
+    "animation": {
+      "enabled": true,
+      "playbackMode": "hold",
+      "primaryEffect": "auto",
+      "effects": {
+        "spiky": true,
+        "ripple": true,
+        "bulge": true
+      },
+      "speedPct": 100,
+      "durationMs": 565,
+      "intensityPct": 100,
+      "scalePct": 145,
+      "sensitivity": 1,
+      "triggerThreshold": 1.95,
+      "minBurstRms": 0.19,
+      "audioOffsetMs": -80
+    },
+    "rules": [
+      {
+        "id": "size",
+        "on": true,
+        "outMax": 96,
+        "inMin": -10,
+        "inMax": 12,
+        "outMin": 34
+      },
+      {
+        "id": "y",
+        "on": true,
+        "outMax": 34,
+        "inMin": -6,
+        "inMax": 8,
+        "outMin": -34
+      },
+      {
+        "id": "crack",
+        "on": true,
+        "outMax": 1.55,
+        "inMin": 0.18,
+        "inMax": 1,
+        "outMin": 0
+      },
+      {
+        "id": "warp",
+        "on": true,
+        "outMax": 20,
+        "inMin": 1.5,
+        "inMax": 8,
+        "outMin": 0
+      },
+      {
+        "id": "sx",
+        "on": true,
+        "outMax": 200,
+        "inMin": 0.65,
+        "inMax": 2.2,
+        "outMin": 80
+      },
+      {
+        "id": "gap",
+        "on": true,
+        "outMax": 56,
+        "inMin": 0,
+        "inMax": 0.5,
+        "outMin": 0
+      },
+      {
+        "id": "blur",
+        "on": true,
+        "outMax": 3,
+        "inMin": 0,
+        "inMax": 1,
+        "outMin": 0
+      },
+      {
+        "id": "vib",
+        "on": true,
+        "outMax": 8,
+        "inMin": 0,
+        "inMax": 1,
+        "outMin": 0
+      },
+      {
+        "id": "shake",
+        "on": false,
+        "outMax": 5,
+        "inMin": 0,
+        "inMax": 1,
+        "outMin": 0
+      },
+      {
+        "id": "tone",
+        "on": true,
+        "outMax": 5
+      },
+      {
+        "id": "weight",
+        "on": true,
+        "outMax": 900,
+        "outMin": 500
+      },
+      {
+        "id": "explode",
+        "on": true,
+        "outMax": 120
+      },
+      {
+        "id": "wind",
+        "on": true,
+        "outMax": 24
+      },
+      {
+        "id": "fisheye",
+        "on": true,
+        "outMax": 0.8
+      },
+      {
+        "id": "zoom",
+        "on": true,
+        "outMax": 12
+      },
+      {
+        "id": "snap",
+        "on": true,
+        "outMax": 28
+      },
+      {
+        "id": "echo",
+        "on": true,
+        "outMax": 50
+      },
+      {
+        "id": "drift",
+        "on": true,
+        "outMax": 18
+      },
+      {
+        "id": "sway",
+        "on": true,
+        "outMax": 16
+      },
+      {
+        "id": "clank",
+        "on": true,
+        "outMax": 6
+      },
+      {
+        "id": "fadeout",
+        "on": true,
+        "outMax": 6
+      },
+      {
+        "id": "tremble",
+        "on": true,
+        "outMax": 1.6
+      },
+      {
+        "id": "kaiti",
+        "on": true,
+        "outMax": 1
+      },
+      {
+        "id": "roar",
+        "on": true,
+        "outMax": 1.6
+      },
+      {
+        "id": "surprise",
+        "on": true,
+        "outMax": 30
+      }
+    ],
+    "coordination": {
+      "smooth": 0.62,
+      "highlight": 2,
+      "budget": 3,
+      "curve": false,
+      "tex": 1.3,
+      "space": 6,
+      "noOv": true,
+      "off": -0.08,
+      "base": true,
+      "bm": 0.8,
+      "upright": true,
+      "seg": true,
+      "segTh": 0.25,
+      "lineWarp": true
+    }
+  }
+}
