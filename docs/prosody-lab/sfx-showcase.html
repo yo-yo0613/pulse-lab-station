@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SHYS AI 環境音效字幕系統 — 8 大音效雙模式展示</title>
+    <style>
+      :root {
+        --bg: #0b0d12;
+        --panel: #141822;
+        --border: rgba(255, 255, 255, 0.14);
+        --text: #f3f6fb;
+        --muted: #98a3b8;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 24px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+      }
+      .wrap {
+        max-width: 1180px;
+        margin: 0 auto;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 16px;
+        margin-bottom: 20px;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 22px;
+      }
+      .sub {
+        margin: 0;
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      button {
+        border: 1px solid var(--border);
+        background: rgba(255, 255, 255, 0.08);
+        color: var(--text);
+        padding: 8px 14px;
+        border-radius: 10px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button.active {
+        background: #ffffff;
+        color: #0b0d12;
+        border-color: #ffffff;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+        gap: 16px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 14px;
+      }
+      .card-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 10px;
+      }
+      .badge {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 700;
+        border: 1px solid var(--border);
+        background: rgba(255, 255, 255, 0.08);
+      }
+      .meta {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .stage {
+        width: 100%;
+        height: 185px;
+        border-radius: 12px;
+        overflow: hidden;
+        background: radial-gradient(circle at 50% 60%, #1d2433 0%, #090b10 85%);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+      }
+      canvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <div>
+          <h1>SHYS AI 環境音效字幕系統 — 8 大音效雙模式展示</h1>
+          <p class="sub">
+            使用專案正式 Shared Core（<code>subtitleConfig.js</code> + <code>subtitleRenderer.js</code> +
+            <code>soundEventDetector.js</code>）真實算圖，完整保留原始 39 項預設參數。
+          </p>
+        </div>
+        <div class="controls">
+          <button id="modeStandalone" class="active" type="button">🔇 沒人說話：獨立【音效字幕】</button>
+          <button id="modeOverlay" type="button">🗣 有人說話：疊加至對話字幕</button>
+        </div>
+      </header>
+      <main id="grid" class="grid"></main>
+    </div>
+
+    <script src="../../extension/subtitleConfig.js"></script>
+    <script src="../../extension/subtitleRenderer.js"></script>
+    <script src="../../extension/soundEventDetector.js"></script>
+    <script>
+      (function () {
+        const ConfigMod = window.ShysSubtitleConfig;
+        const RendererMod = window.ShysSubtitleRenderer;
+        const SfxMod = window.ShysSoundEventDetector;
+        const cfg = ConfigMod.cloneDefaultConfig();
+        cfg.coordination.curve = false;
+
+        const TYPES = ['wind', 'explosion', 'collision', 'clicking', 'siren', 'cheering', 'buzzing', 'rattling'];
+        const SAMPLE_SPEECH = {
+          wind: '外面的風吹得好大聲',
+          explosion: '小心前面突然炸開了',
+          collision: '糟糕直接撞上去了',
+          clicking: '等一下幫我拍一張照',
+          siren: '快讓開救護車過來了',
+          cheering: '太神啦全場一起歡呼',
+          buzzing: '有隻蜜蜂一直在耳邊飛',
+          rattling: '整個箱子都在一直搖晃',
+        };
+
+        let mode = 'standalone';
+        const gridEl = document.getElementById('grid');
+
+        const cards = TYPES.map((type) => {
+          const spec = SfxMod.SOUND_EVENT_SPECS[type];
+          const card = document.createElement('section');
+          card.className = 'card';
+          card.innerHTML = `<div class="card-head"><span class="badge">${spec.ccText} · ${spec.effectName}</span><span class="meta">${type}</span></div><div class="stage"><canvas></canvas></div>`;
+          gridEl.appendChild(card);
+          return {
+            type,
+            spec,
+            canvas: card.querySelector('canvas'),
+            fxCanvas: document.createElement('canvas'),
+            states: [],
+          };
+        });
+
+        function rebuildAll() {
+          const now = performance.now();
+          cards.forEach((c) => {
+            const ev = {
+              type: c.type,
+              ccText: c.spec.ccText,
+              label: c.spec.label,
+              source: 'ai-ast',
+              confidence: 0.85,
+              rawLabel: c.type,
+              durationMs: c.spec.durationMs,
+              detectedAtMs: now,
+            };
+            if (mode === 'standalone') {
+              c.states = SfxMod.buildStandaloneSfxChars(ev, now, cfg);
+            } else {
+              const base = Array.from(SAMPLE_SPEECH[c.type]).map((ch, idx) => ({
+                ch,
+                idx,
+                bornAt: now + idx * 35,
+                sizeMul: 1,
+                sx: 1,
+                sy: 1,
+                weight: 600,
+                yOff: 0,
+                txOff: 0,
+                ml: 0,
+                rot: 0,
+                alpha: 0.96,
+                blur: 0,
+                fx: 'none',
+                fxAmt: 0,
+              }));
+              c.states = SfxMod.applySoundEventToChars(base, ev, now, cfg);
+            }
+          });
+        }
+
+        const btnS = document.getElementById('modeStandalone');
+        const btnO = document.getElementById('modeOverlay');
+        btnS.addEventListener('click', () => {
+          mode = 'standalone';
+          btnS.classList.add('active');
+          btnO.classList.remove('active');
+          rebuildAll();
+        });
+        btnO.addEventListener('click', () => {
+          mode = 'overlay';
+          btnO.classList.add('active');
+          btnS.classList.remove('active');
+          rebuildAll();
+        });
+
+        function loop(now) {
+          cards.forEach((c) => {
+            const rect = c.canvas.getBoundingClientRect();
+            const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+            const w = Math.max(400, Math.round(rect.width || 500));
+            const h = Math.max(160, Math.round(rect.height || 185));
+            if (c.canvas.width !== Math.round(w * dpr) || c.canvas.height !== Math.round(h * dpr)) {
+              c.canvas.width = Math.round(w * dpr);
+              c.canvas.height = Math.round(h * dpr);
+            }
+            const ctx = c.canvas.getContext('2d');
+            RendererMod.renderSubtitleFrame({
+              ctx,
+              width: w,
+              height: h,
+              dpr,
+              charStates: c.states,
+              now,
+              spikeEnv: { active: true, amplitude: 0.9 },
+              dramaMode: 'demo',
+              config: cfg,
+              fxCanvas: c.fxCanvas,
+            });
+          });
+          requestAnimationFrame(loop);
+        }
+
+        rebuildAll();
+        requestAnimationFrame(loop);
+      })();
+    </script>
+  </body>
+</html>

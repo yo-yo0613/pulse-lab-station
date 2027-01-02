@@ -98,3 +98,64 @@ globalThis.ShysWhisperRunner = {
   transcribeInt16,
   getDevice: () => loadedDevice,
 };
+
+// --- AI 環境音效分類器（Audio Spectrogram Transformer / AudioSet 527 類，共用本地 ONNX WASM Runtime）---
+const SFX_MODEL_ID = 'Xenova/ast-finetuned-audioset-10-10-0.4593';
+let sfxClassifierPromise = null;
+let sfxDevice = 'wasm';
+let sfxStatus = 'idle'; // 'idle' | 'loading' | 'ready' | 'error'
+
+async function ensureSfxReady(onProgress) {
+  if (!sfxClassifierPromise) {
+    sfxStatus = 'loading';
+    sfxDevice = typeof navigator !== 'undefined' && navigator.gpu ? 'webgpu' : 'wasm';
+    sfxClassifierPromise = pipeline('audio-classification', SFX_MODEL_ID, {
+      device: sfxDevice,
+      dtype: 'q8',
+      progress_callback: (info) => {
+        if (typeof onProgress === 'function' && info) {
+          const pct = typeof info.progress === 'number' ? Math.round(info.progress) : null;
+          onProgress({
+            status: info.status || 'loading',
+            file: info.file || '',
+            progress: pct,
+            device: sfxDevice,
+          });
+        }
+      },
+    })
+      .then((clf) => {
+        sfxStatus = 'ready';
+        return clf;
+      })
+      .catch(async (err) => {
+        if (sfxDevice === 'webgpu') {
+          sfxDevice = 'wasm';
+          return pipeline('audio-classification', SFX_MODEL_ID, {
+            device: 'wasm',
+            dtype: 'q8',
+          }).then((clf) => {
+            sfxStatus = 'ready';
+            return clf;
+          });
+        }
+        sfxStatus = 'error';
+        sfxClassifierPromise = null;
+        throw err;
+      });
+  }
+  return sfxClassifierPromise;
+}
+
+async function classifyFloat32(float32At16k, topK = 6) {
+  const clf = await ensureSfxReady();
+  const output = await clf(float32At16k, { topk: topK });
+  return Array.isArray(output) ? output : [];
+}
+
+globalThis.ShysSoundEventRunner = {
+  ensureReady: ensureSfxReady,
+  classifyFloat32,
+  getDevice: () => sfxDevice,
+  getStatus: () => sfxStatus,
+};

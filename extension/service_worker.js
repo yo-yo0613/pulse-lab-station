@@ -229,7 +229,8 @@
       if (
         msg.type === 'SHYS_ASR_STATUS' ||
         msg.type === 'SHYS_ASR_ACOUSTIC' ||
-        msg.type === 'SHYS_ASR_CAPTION'
+        msg.type === 'SHYS_ASR_CAPTION' ||
+        msg.type === 'SHYS_SOUND_EVENT'
       ) {
         const targetTab = typeof msg.tabId === 'number' ? msg.tabId : controller.getActiveTabId();
         if (typeof targetTab === 'number') {

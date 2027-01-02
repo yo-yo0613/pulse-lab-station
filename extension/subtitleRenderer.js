@@ -1882,11 +1882,11 @@ var ShysSubtitleRenderer = (function(exports) {
 			const popDur = .14 / Math.max(.3, speedMul);
 			const pop = animEnabled ? shysEase(age / popDur) : 1;
 			const enterY = 0;
-			const holdProgress = isHoldMode ? shysClamp(age / holdDurSec, 0, 1) : 1;
-			const holdEase = isHoldMode ? shysEase(holdProgress) : 1;
-			const isFrozen = isHoldMode && holdProgress >= 1;
-			const charT = isHoldMode ? holdEase * holdDurSec : T;
-			const morphMul = isHoldMode ? .25 + .75 * holdEase : 1;
+			const holdProgress = isHoldMode && !st.keepMotion ? shysClamp(age / holdDurSec, 0, 1) : 1;
+			const holdEase = isHoldMode && !st.keepMotion ? shysEase(holdProgress) : 1;
+			const isFrozen = isHoldMode && !st.keepMotion && holdProgress >= 1;
+			const charT = isHoldMode && !st.keepMotion ? holdEase * holdDurSec : T;
+			const morphMul = isHoldMode && !st.keepMotion ? .25 + .75 * holdEase : 1;
 			const shakeAmp = animEnabled && !isFrozen ? (st.shakePx || 0) * fitScale : 0;
 			const vibAmp = animEnabled && !isFrozen ? (st.vibPx || 0) * fitScale : 0;
 			const jitterX = (shakeAmp ? Math.sin(charT * 42 + st.idx * 2.1) * shakeAmp : 0) + (vibAmp ? Math.sin(charT * 58 + st.idx * 3.7) * vibAmp * .45 : 0);
@@ -1895,7 +1895,11 @@ var ShysSubtitleRenderer = (function(exports) {
 			const cy = baseY + yOff + enterY + baseAlignOff + jitterY;
 			ctx.save();
 			ctx.translate(cx + txOff + jitterX, cy);
-			if (animEnabled && !coh.upright && st.rot !== 0) ctx.rotate(st.rot * (isHoldMode ? holdEase : 1) * Math.PI / 180);
+			if (animEnabled && typeof st.swayDeg === "number" && Math.abs(st.swayDeg) > .1) {
+				const swayRad = Math.sin(charT * 11 + st.idx * .8) * st.swayDeg * Math.PI / 180;
+				ctx.rotate(swayRad);
+			} else if (animEnabled && !coh.upright && st.rot !== 0) ctx.rotate(st.rot * (isHoldMode ? holdEase : 1) * Math.PI / 180);
+			if (animEnabled && typeof st.skewDeg === "number" && Math.abs(st.skewDeg) > .1) ctx.transform(1, 0, Math.tan(st.skewDeg * Math.PI / 180), 1, 0, 0);
 			const burstBoost = animEnabled && !isHoldMode && effectiveFx === "spiky" && spikeEnv && spikeEnv.active ? 1 + .12 * intensityMul * spikeEnv.amplitude : 1;
 			const effectiveSy = animEnabled && typeof st.sy === "number" ? st.sy : 1;
 			ctx.scale(effectiveSx * burstBoost, effectiveSy * burstBoost);
@@ -1918,6 +1922,19 @@ var ShysSubtitleRenderer = (function(exports) {
 				const amt = shysClamp(st.fxAmt * intensityMul * crackScale * spikeMul, .2, 1.45);
 				const dim = drawSpikyGlyph(scratchCanvas, st.ch, drawSz, drawWeight, amt, charT, st.idx + 3, activeFontFamily, rgb, activeProfile);
 				ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
+				if (animEnabled && st.explodeSpread && st.explodeSpread > .5) {
+					const spread = st.explodeSpread * fitScale * shysClamp(age / .22, .35, 1.15);
+					ctx.save();
+					ctx.fillStyle = cfg.typography.color;
+					for (let f = 0; f < 6; f++) {
+						const ang = shysRnd(st.idx * 19 + f * 7) * Math.PI * 2;
+						const dist = spread * (.65 + shysRnd(st.idx * 11 + f * 13) * .85);
+						const fragSz = Math.max(2, drawSz * (.06 + shysRnd(f * 17 + st.idx) * .06));
+						ctx.globalAlpha = shysClamp(.85 * globalOpacity, .2, .9);
+						ctx.fillRect(Math.cos(ang) * dist - fragSz / 2, Math.sin(ang) * dist - fragSz / 2, fragSz, fragSz * .65);
+					}
+					ctx.restore();
+				}
 			} else if (effectiveFx === "liquify" && !useWholeLineLiquify) {
 				const dim = drawLiquifyGlyph(scratchCanvas, st.ch, drawSz, drawWeight, shysClamp(st.fxAmt * intensityMul * morphMul, .5, 24), charT, st.idx + 7, shysClamp(coh.tex, .5, 2.5), activeFontFamily, rgb, activeProfile);
 				ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
@@ -1927,6 +1944,32 @@ var ShysSubtitleRenderer = (function(exports) {
 			} else if (effectiveFx === "bulge") {
 				const dim = drawBulgeGlyph(scratchCanvas, st.ch, drawSz, drawWeight, shysClamp(st.fxAmt * intensityMul * morphMul, .15, .85), activeFontFamily, rgb, activeProfile);
 				ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
+			} else if (animEnabled && st.splitOffsetPx && st.splitOffsetPx > .5 && typeof ctx.clip === "function") {
+				const splitPx = st.splitOffsetPx * fitScale;
+				const box = drawSz * 1.1;
+				const drawHalf = (isTop, dx, dy) => {
+					ctx.save();
+					ctx.beginPath();
+					if (isTop) ctx.rect(-box, -box, box * 2, box);
+					else ctx.rect(-box, 0, box * 2, box);
+					ctx.clip();
+					ctx.font = `${drawWeight} ${drawSz.toFixed(1)}px ${activeFontFamily}`;
+					ctx.textAlign = "center";
+					ctx.textBaseline = "middle";
+					if (cfg.stroke.enabled && cfg.stroke.widthScalePct > 0) {
+						ctx.lineJoin = "round";
+						ctx.miterLimit = 2;
+						ctx.strokeStyle = cfg.stroke.color;
+						const baseStroke = Math.max(3, drawSz * .16);
+						ctx.lineWidth = Math.max(.5, baseStroke * cfg.stroke.widthScalePct / 100);
+						ctx.strokeText(st.ch, dx, drawSz * .04 + dy);
+					}
+					ctx.fillStyle = cfg.typography.color;
+					ctx.fillText(st.ch, dx, drawSz * .04 + dy);
+					ctx.restore();
+				};
+				drawHalf(true, -splitPx * .65, -splitPx * .35);
+				drawHalf(false, splitPx * .65, splitPx * .35);
 			} else {
 				if (st.blur > .2) ctx.filter = `blur(${st.blur.toFixed(1)}px)`;
 				ctx.font = `${drawWeight} ${drawSz.toFixed(1)}px ${activeFontFamily}`;

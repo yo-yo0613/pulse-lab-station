@@ -13,6 +13,7 @@
 
   const Core = globalThis.MatsCaptionCore;
   const Sync = globalThis.ShysAcousticSync || null;
+  const SfxMod = globalThis.ShysSoundEventDetector || null;
   const ConfigMod = globalThis.ShysSubtitleConfig || null;
   const RendererMod = globalThis.ShysSubtitleRenderer || null;
   if (!Core) {
@@ -31,7 +32,14 @@
       ? Sync.createSubtitleStreamController({ lookaheadMs: 150, silenceClearMs: 2800 })
       : null;
   let lastAsrFrameRef = null;
+  let activeSfxEvent = null;
+  let activeSfxExpiresAtMs = 0;
   globalThis.__SHYS_STREAM_METRICS__ = () => (asrStreamController ? asrStreamController.getMetrics() : null);
+  globalThis.__SHYS_SFX_STATE__ = () => ({
+    activeSfxEvent,
+    lastCaptionSource,
+    currentCaptionText,
+  });
   let spikeTriggeredAtMs = null;
   let asrActive = false;
   let asrAcceptingCaptions = true;
@@ -582,6 +590,12 @@
         spikeTriggeredAtMs = null;
       }
 
+      if (lastCaptionSource === 'sfx' && activeSfxExpiresAtMs > 0 && Date.now() > activeSfxExpiresAtMs) {
+        activeSfxEvent = null;
+        activeSfxExpiresAtMs = 0;
+        clearCaptionOverlay('sfx');
+      }
+
       if (asrActive && lastCaptionSource === 'asr' && now > manualBurstUntil) {
         if (asrStreamController) {
           const tickRes = asrStreamController.tick(Date.now());
@@ -1002,6 +1016,60 @@
         st.fxAmt = 0.68;
         st.alpha = 1;
         tagged += 1;
+      }
+      return;
+    }
+
+    if (msg.type === 'SHYS_SOUND_EVENT' && msg.event && typeof msg.event.type === 'string') {
+      if (!matsEnabled || !SfxMod) return;
+      if (
+        asrStreamController &&
+        typeof msg.generationId === 'number' &&
+        msg.generationId < asrStreamController.getGenerationId()
+      ) {
+        return;
+      }
+
+      const ev = msg.event;
+      const nowMs = Date.now();
+      const nowPerf = performance.now();
+      activeSfxEvent = ev;
+      activeSfxExpiresAtMs = nowMs + (typeof ev.durationMs === 'number' ? ev.durationMs : 1600);
+
+      if (asrStatusBadgeEl) {
+        asrStatusBadgeEl.textContent = `🔊 ${ev.ccText || ev.label}`;
+        asrStatusBadgeEl.style.display = 'inline';
+      }
+
+      // 雙模式仲裁：
+      // 1. 有人說話中（ASR / CC 字幕存在）-> 保留說話文字，直接疊加環境音效視覺特效
+      // 2. 沒人說話中 -> 自動生成獨立 CC 風格音效字幕（如【風聲】、【爆裂聲】、【撞擊聲】）
+      const hasActiveSpeech =
+        Boolean(currentCaptionText) &&
+        charStates.length > 0 &&
+        (lastCaptionSource === 'asr' || lastCaptionSource === 'cc');
+
+      if (hasActiveSpeech) {
+        const overlaid = SfxMod.applySoundEventToChars(charStates, ev, nowPerf, activeConfig);
+        for (let i = 0; i < Math.min(charStates.length, overlaid.length); i++) {
+          Object.assign(charStates[i], overlaid[i]);
+        }
+        if (ev.type === 'explosion' || ev.type === 'collision') {
+          spikeTriggeredAtMs = nowPerf;
+        }
+      } else {
+        const sfxChars = SfxMod.buildStandaloneSfxChars(ev, nowPerf, activeConfig);
+        if (sfxChars.length > 0) {
+          lastCaptionSource = 'sfx';
+          currentCaptionText = ev.ccText || sfxChars.map((c) => c.ch).join('');
+          rebuildCharSpans(currentCaptionText);
+          for (let i = 0; i < Math.min(charStates.length, sfxChars.length); i++) {
+            Object.assign(charStates[i], sfxChars[i]);
+          }
+          if (ev.type === 'explosion' || ev.type === 'collision') {
+            spikeTriggeredAtMs = nowPerf;
+          }
+        }
       }
       return;
     }

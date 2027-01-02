@@ -49,6 +49,11 @@ export interface SubtitleCharState {
   warpStrength?: number;
   tone?: number;
   endSec?: number;
+  skewDeg?: number;
+  swayDeg?: number;
+  splitOffsetPx?: number;
+  explodeSpread?: number;
+  keepMotion?: boolean;
 }
 
 export interface RenderSubtitleFrameParams {
@@ -251,12 +256,12 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
     // 取消逐字垂直進場彈跳（enterY 固定為 0），改以純透明度平穩淡入並保留音高 yOff 與字形變形
     const enterY = 0;
 
-    // One-shot Animation + Hold：每個字依各自 bornAt 播放一次變形後即定格最終形狀，停止持續浮動／抖動
-    const holdProgress = isHoldMode ? shysClamp(age / holdDurSec, 0, 1) : 1;
-    const holdEase = isHoldMode ? shysEase(holdProgress) : 1;
-    const isFrozen = isHoldMode && holdProgress >= 1;
-    const charT = isHoldMode ? holdEase * holdDurSec : T;
-    const morphMul = isHoldMode ? 0.25 + 0.75 * holdEase : 1;
+    // One-shot Animation + Hold：一般人聲變形後定格；動態環境音效（keepMotion=true）於存活期間維持動態
+    const holdProgress = isHoldMode && !st.keepMotion ? shysClamp(age / holdDurSec, 0, 1) : 1;
+    const holdEase = isHoldMode && !st.keepMotion ? shysEase(holdProgress) : 1;
+    const isFrozen = isHoldMode && !st.keepMotion && holdProgress >= 1;
+    const charT = isHoldMode && !st.keepMotion ? holdEase * holdDurSec : T;
+    const morphMul = isHoldMode && !st.keepMotion ? 0.25 + 0.75 * holdEase : 1;
 
     const shakeAmp = animEnabled && !isFrozen ? (st.shakePx || 0) * fitScale : 0;
     const vibAmp = animEnabled && !isFrozen ? (st.vibPx || 0) * fitScale : 0;
@@ -271,8 +276,14 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
 
     ctx.save();
     ctx.translate(cx + txOff + jitterX, cy);
-    if (animEnabled && !coh.upright && st.rot !== 0) {
+    if (animEnabled && typeof st.swayDeg === 'number' && Math.abs(st.swayDeg) > 0.1) {
+      const swayRad = (Math.sin(charT * 11 + st.idx * 0.8) * st.swayDeg * Math.PI) / 180;
+      ctx.rotate(swayRad);
+    } else if (animEnabled && !coh.upright && st.rot !== 0) {
       ctx.rotate((st.rot * (isHoldMode ? holdEase : 1) * Math.PI) / 180);
+    }
+    if (animEnabled && typeof st.skewDeg === 'number' && Math.abs(st.skewDeg) > 0.1) {
+      ctx.transform(1, 0, Math.tan((st.skewDeg * Math.PI) / 180), 1, 0, 0);
     }
 
     const burstBoost =
@@ -318,6 +329,24 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
         activeProfile
       );
       ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
+      if (animEnabled && st.explodeSpread && st.explodeSpread > 0.5) {
+        const spread = st.explodeSpread * fitScale * shysClamp(age / 0.22, 0.35, 1.15);
+        ctx.save();
+        ctx.fillStyle = cfg.typography.color;
+        for (let f = 0; f < 6; f++) {
+          const ang = shysRnd(st.idx * 19 + f * 7) * Math.PI * 2;
+          const dist = spread * (0.65 + shysRnd(st.idx * 11 + f * 13) * 0.85);
+          const fragSz = Math.max(2, drawSz * (0.06 + shysRnd(f * 17 + st.idx) * 0.06));
+          ctx.globalAlpha = shysClamp(0.85 * globalOpacity, 0.2, 0.9);
+          ctx.fillRect(
+            Math.cos(ang) * dist - fragSz / 2,
+            Math.sin(ang) * dist - fragSz / 2,
+            fragSz,
+            fragSz * 0.65
+          );
+        }
+        ctx.restore();
+      }
     } else if (effectiveFx === 'liquify' && !useWholeLineLiquify) {
       const dim = drawLiquifyGlyph(
         scratchCanvas,
@@ -358,6 +387,40 @@ export function renderSubtitleFrame(params: RenderSubtitleFrameParams): void {
         activeProfile
       );
       ctx.drawImage(scratchCanvas, -dim.w / 2, -dim.h / 2);
+    } else if (
+      animEnabled &&
+      st.splitOffsetPx &&
+      st.splitOffsetPx > 0.5 &&
+      typeof ctx.clip === 'function'
+    ) {
+      const splitPx = st.splitOffsetPx * fitScale;
+      const box = drawSz * 1.1;
+      const drawHalf = (isTop: boolean, dx: number, dy: number) => {
+        ctx.save();
+        ctx.beginPath();
+        if (isTop) {
+          ctx.rect(-box, -box, box * 2, box);
+        } else {
+          ctx.rect(-box, 0, box * 2, box);
+        }
+        ctx.clip();
+        ctx.font = `${drawWeight} ${drawSz.toFixed(1)}px ${activeFontFamily}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        if (cfg.stroke.enabled && cfg.stroke.widthScalePct > 0) {
+          ctx.lineJoin = 'round';
+          ctx.miterLimit = 2;
+          ctx.strokeStyle = cfg.stroke.color;
+          const baseStroke = Math.max(3, drawSz * 0.16);
+          ctx.lineWidth = Math.max(0.5, (baseStroke * cfg.stroke.widthScalePct) / 100);
+          ctx.strokeText(st.ch, dx, drawSz * 0.04 + dy);
+        }
+        ctx.fillStyle = cfg.typography.color;
+        ctx.fillText(st.ch, dx, drawSz * 0.04 + dy);
+        ctx.restore();
+      };
+      drawHalf(true, -splitPx * 0.65, -splitPx * 0.35);
+      drawHalf(false, splitPx * 0.65, splitPx * 0.35);
     } else {
       if (st.blur > 0.2) {
         ctx.filter = `blur(${st.blur.toFixed(1)}px)`;

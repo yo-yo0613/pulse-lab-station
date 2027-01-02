@@ -11,6 +11,13 @@
   let activeTabId = null;
   let activeGenerationId = 0;
   let lastAcousticSentAt = 0;
+  const SFX_WINDOW_SAMPLES = 24000; // 1.5s @ 16kHz
+  let sfxPcmRing = new Float32Array(SFX_WINDOW_SAMPLES);
+  let sfxRingFilled = 0;
+  let lastSfxCheckAt = 0;
+  let sfxInferInFlight = false;
+  let sfxTracker = null;
+  let sfxBaselineRms = 0.05;
 
   function sendRuntimeMsg(payload) {
     try {
@@ -90,6 +97,91 @@
     }
     audioCtx = null;
     activeTabId = null;
+    sfxPcmRing = new Float32Array(SFX_WINDOW_SAMPLES);
+    sfxRingFilled = 0;
+    sfxInferInFlight = false;
+    if (sfxTracker) sfxTracker.reset();
+  }
+
+  function pushSfxPcm16(pcm16, rms, captureGenId) {
+    const Detector = globalThis.ShysSoundEventDetector;
+    if (!Detector || !pcm16 || pcm16.length === 0) return;
+    if (!sfxTracker) {
+      sfxTracker = Detector.createSoundEventTracker({ defaultCooldownMs: 1500 });
+    }
+    if (rms > 0.015) {
+      sfxBaselineRms = sfxBaselineRms * 0.94 + rms * 0.06;
+    }
+
+    const len = pcm16.length;
+    if (len >= SFX_WINDOW_SAMPLES) {
+      const start = len - SFX_WINDOW_SAMPLES;
+      for (let i = 0; i < SFX_WINDOW_SAMPLES; i++) {
+        sfxPcmRing[i] = pcm16[start + i] / 32768;
+      }
+      sfxRingFilled = SFX_WINDOW_SAMPLES;
+    } else {
+      sfxPcmRing.copyWithin(0, len);
+      const dstOffset = SFX_WINDOW_SAMPLES - len;
+      for (let i = 0; i < len; i++) {
+        sfxPcmRing[dstOffset + i] = pcm16[i] / 32768;
+      }
+      sfxRingFilled = Math.min(SFX_WINDOW_SAMPLES, sfxRingFilled + len);
+    }
+
+    const now = performance.now();
+    if (now - lastSfxCheckAt < 650 || sfxRingFilled < 8000) return;
+    lastSfxCheckAt = now;
+
+    const emitAccepted = (rawEv) => {
+      if (!rawEv || captureGenId !== activeGenerationId) return;
+      const accepted = sfxTracker.ingest(rawEv, Date.now());
+      if (accepted) {
+        sendRuntimeMsg({
+          type: 'SHYS_SOUND_EVENT',
+          tabId: activeTabId,
+          generationId: captureGenId,
+          event: accepted,
+        });
+      }
+    };
+
+    const windowCopy = sfxPcmRing.slice(SFX_WINDOW_SAMPLES - sfxRingFilled);
+    const runner = globalThis.ShysSoundEventRunner;
+
+    // 優先使用本地 AI AST（527 類 AudioSet 模型）辨識；載入中或離線時無縫退回零延遲 DSP 備援
+    if (runner && runner.getStatus && runner.getStatus() === 'ready') {
+      if (sfxInferInFlight) return;
+      sfxInferInFlight = true;
+      void runner
+        .classifyFloat32(windowCopy, 6)
+        .then((preds) => {
+          const ev = Detector.mapAudioSetPredictionsToEvent(preds, {
+            minScore: 0.22,
+            nowMs: Date.now(),
+          });
+          emitAccepted(ev);
+        })
+        .catch(() => {
+          // AI 推論偶發異常時安全降級至 DSP
+          const dspEv = Detector.classifySoundEventDsp(windowCopy, 16000, {
+            nowMs: Date.now(),
+            baselineRms: sfxBaselineRms,
+          });
+          emitAccepted(dspEv);
+        })
+        .finally(() => {
+          sfxInferInFlight = false;
+        });
+      return;
+    }
+
+    // 模型載入中或未就緒：立即以 DSP 偵測爆裂／撞擊／咔嚓／警笛／風聲
+    const dspEv = Detector.classifySoundEventDsp(windowCopy, 16000, {
+      nowMs: Date.now(),
+      baselineRms: sfxBaselineRms,
+    });
+    emitAccepted(dspEv);
   }
 
   function handleAudioSamples(float32Samples, sampleRate) {
@@ -120,10 +212,11 @@
       rms = AdapterApi.computeRms(float32Samples);
     }
 
+    const pcm16 = AdapterApi.downsampleFloat32ToInt16(float32Samples, sampleRate, 16000);
     if (asrAdapter) {
-      const pcm16 = AdapterApi.downsampleFloat32ToInt16(float32Samples, sampleRate, 16000);
       asrAdapter.pushPcm16(pcm16, rms);
     }
+    pushSfxPcm16(pcm16, rms, activeGenerationId);
   }
 
   async function startCapture({ tabId, streamId, asrConfig, generationId }) {
@@ -275,6 +368,11 @@
         silentGainNode.gain.value = 0;
         scriptNode.connect(silentGainNode);
         silentGainNode.connect(audioCtx.destination);
+      }
+
+      // 背景預熱 AI 環境音效分類模型（AST AudioSet 527 類），不阻塞音訊直通或語音辨識
+      if (globalThis.ShysSoundEventRunner && typeof globalThis.ShysSoundEventRunner.ensureReady === 'function') {
+        void globalThis.ShysSoundEventRunner.ensureReady().catch(() => {});
       }
 
       sendRuntimeMsg({

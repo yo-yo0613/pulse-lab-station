@@ -809,4 +809,158 @@ test.describe('YouTube Extension Local DOM Fixture', () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('v1.4.0 AI sound events E2E (simulated DOM fixture): displays standalone 【爆裂聲】 when silent, overlays 【風聲】 onto active speech without erasing words, and auto-expires', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.addInitScript(() => {
+      const msgListeners: Array<(msg: unknown) => void> = [];
+      (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void }).__shysEmitRuntimeMsg = (
+        msg: unknown
+      ) => {
+        msgListeners.forEach((fn) => fn(msg));
+      };
+      (window as unknown as { chrome: unknown }).chrome = {
+        storage: {
+          local: {
+            get: (defaults: Record<string, unknown>, cb: (r: Record<string, unknown>) => void) =>
+              cb({ ...defaults, matsEnabled: true }),
+            set: () => {},
+          },
+          onChanged: { addListener: () => {} },
+        },
+        runtime: {
+          id: 'mock-ext-sfx-test',
+          onMessage: { addListener: (fn: (msg: unknown) => void) => msgListeners.push(fn) },
+          sendMessage: () => {},
+        },
+      };
+    });
+
+    await page.goto(FIXTURE_URL);
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/matsCaptionCore.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/subtitleConfig.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/subtitleRenderer.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/acousticSync.js') });
+    await page.addScriptTag({
+      path: path.resolve(process.cwd(), 'extension/soundEventDetector.js'),
+    });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/content.js') });
+    await page.waitForTimeout(800);
+
+    const readText = () =>
+      page.evaluate(() =>
+        Array.from(
+          document.getElementById('mats-yt-host')?.shadowRoot?.querySelectorAll('.ch') ?? []
+        )
+          .map((el) => el.textContent)
+          .join('')
+      );
+
+    // Remove initial CC fixture node so ASR mode is active (no native CC present)
+    await page.evaluate(() => {
+      document.querySelectorAll('.ytp-caption-segment').forEach((el) => el.remove());
+    });
+
+    // 1. Nobody speaking -> SHYS_SOUND_EVENT renders standalone 【爆裂聲】 with visible canvas pixels
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void })
+        .__shysEmitRuntimeMsg;
+      const now = Date.now();
+      emit({
+        type: 'SHYS_ASR_STATUS',
+        generationId: 1,
+        status: { ok: true, code: 'CAPTURE_ACTIVE', generationId: 1, streamStartEpochMs: now },
+      });
+      emit({
+        type: 'SHYS_SOUND_EVENT',
+        generationId: 1,
+        event: {
+          type: 'explosion',
+          ccText: '【爆裂聲】',
+          label: '爆裂聲',
+          source: 'ai-ast',
+          confidence: 0.88,
+          rawLabel: 'Explosion',
+          durationMs: 450,
+          detectedAtMs: now,
+        },
+      });
+    });
+    await page.waitForTimeout(140);
+    expect(await readText()).toBe('【爆裂聲】');
+
+    const nonZeroInkPixels = await page.evaluate(() => {
+      const canvas = document
+        .getElementById('mats-yt-host')
+        ?.shadowRoot?.querySelector('canvas.mats-canvas') as HTMLCanvasElement | null;
+      const ctx = canvas?.getContext('2d');
+      if (!canvas || !ctx) return 0;
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      let count = 0;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i] > 30) count += 1;
+      }
+      return count;
+    });
+    expect(nonZeroInkPixels).toBeGreaterThan(200);
+
+    // Auto-expires cleanly after durationMs (450ms)
+    await page.waitForTimeout(450);
+    expect(await readText()).toBe('');
+
+    // 2. Someone speaking -> SHYS_SOUND_EVENT overlays 【風聲】 visual without erasing speech words
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __shysEmitRuntimeMsg: (m: unknown) => void })
+        .__shysEmitRuntimeMsg;
+      const now = Date.now();
+      emit({
+        type: 'SHYS_ASR_CAPTION',
+        generationId: 1,
+        frame: {
+          mode: 'asr',
+          engine: 'deepgram',
+          text: '外面風好大喔',
+          isFinal: true,
+          speechFinal: true,
+          generationId: 1,
+          receivedAtMs: now,
+          words: [],
+        },
+      });
+      emit({
+        type: 'SHYS_SOUND_EVENT',
+        generationId: 1,
+        event: {
+          type: 'wind',
+          ccText: '【風聲】',
+          label: '風聲',
+          source: 'ai-ast',
+          confidence: 0.72,
+          rawLabel: 'Wind',
+          durationMs: 1200,
+          detectedAtMs: now + 20,
+        },
+      });
+    });
+    await page.waitForTimeout(160);
+    expect(await readText()).toBe('外面風好大喔');
+
+    const sfxState = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __SHYS_SFX_STATE__?: () => {
+            activeSfxEvent?: { type: string } | null;
+            lastCaptionSource: string;
+          };
+        }
+      ).__SHYS_SFX_STATE__?.()
+    );
+    expect(sfxState?.activeSfxEvent?.type).toBe('wind');
+    expect(sfxState?.lastCaptionSource).toBe('asr');
+    expect(pageErrors).toEqual([]);
+  });
 });
